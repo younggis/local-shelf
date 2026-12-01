@@ -65,14 +65,19 @@ SQLite 的 `unicode61` 会把连续汉字当成一个 token，`报价单` 无法
 | --- | --- | --- | --- |
 | windows.desktop / documents / downloads / pictures | 系统已知文件夹 | 已验证 | 本机 `SHGetKnownFolderPath` 实跑，含 OneDrive 重定向 |
 | windows.onedrive | OneDrive 同步根 | 已验证 | 仅在目录实际存在时登记 |
-| wechat.3x.attachments | `Documents\WeChat Files\<账号>\FileStorage\File` | 候选 | 结构签名通过合成夹具；**未在真实微信 3.x 客户端确认** |
-| wechat.4x.attachments | `Documents\xwechat_files\<账号>\msg\file` | 候选 | 同上；本机无微信客户端 |
-| qq.nt.file_recv | `Documents\Tencent Files\<账号>\FileRecv` | 候选 | 同上；本机无 QQ 客户端 |
-| wecom.attachments | `Documents\WXWork\<账号>\Cache\File` | 候选 | 本机实测命中真实企业微信缓存目录（`WXWork\1688856942862273\Cache\File`），但未验证附件类型与版本 |
+| wechat.3x.attachments | `Documents\WeChat Files\<账号>\FileStorage\File` | 候选 | 相对结构已在迁移盘实机验证；本机 Documents 下未出现该目录 |
+| wechat.4x.attachments | `Documents\xwechat_files\<账号>\msg\file` | 候选 | 同上 |
+| wechat.3x.migrated | 盘根/二级 `WeChat Files\<账号>\FileStorage\File` | **已验证** | 本机 `D:\WeChat\WeChat Files\wxid_6049430440012\FileStorage\File` 实机命中 |
+| wechat.4x.migrated | 盘根/二级 `xwechat_files\<账号>\msg\file` | **已验证** | 本机 `D:\WeChat\xwechat_files\<两个账号>\msg\file` 实机命中 |
+| qq.nt.nt_data_file | `<账号>\nt_qq\nt_data\File` | **已验证** | 本机 QQNT 9.x 实机命中（收文件含 .jpg） |
+| qq.nt.nt_data_pic | `<账号>\nt_qq\nt_data\Pic` | **已验证** | 本机实机命中（png/jpg 原图，走 OCR） |
+| qq.nt.file_recv | `<账号>\FileRecv` | 候选 | 本机 QQNT 已无此目录，保留给旧版 |
+| wecom.attachments | `Documents\WXWork\<账号>\Cache\File` | 候选 | 本机实测命中真实企业微信缓存目录，附件完整性未逐类验证 |
 | baidunetdisk.downloads | `Downloads\BaiduNetdiskDownload` | 候选 | 未安装客户端，未验证 |
-| wechat/qq 迁移盘规则 | D/E 盘盘根或二级同名目录 + 签名 | 候选 | 未实机验证，默认仅在签名匹配时启用 |
 
 规则只描述目录、枚举与签名，不含脚本或任意命令（`resources/source-rules/source-rules.json`）。
+
+**规则字段映射**：`RootSpec` 是带 `tag = "type"` 的枚举，枚举级 `rename_all` 只重命名变体名，不会重命名变体字段；缺少 `rename_all_fields = "camelCase"` 时 JSON 里的 `maxDepth` 被静默忽略，迁移盘只探测一层。该问题由实机发现并修复，规则加载测试覆盖了未知 schema，但对未知字段仍然宽容。
 
 ## 7. 已知取舍
 

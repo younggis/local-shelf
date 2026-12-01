@@ -97,7 +97,29 @@
       "allowedExts": ["*"],
       "verification": {
         "status": "candidate",
-        "note": "路径来自规划书矩阵；需在真实微信 3.9 客户端确认后升级为 verified"
+        "note": "相对结构已在迁移盘 D:\\WeChat 实机验证；Documents 默认位置本机未出现"
+      }
+    },
+    {
+      "ruleId": "wechat.3x.images",
+      "ruleVersion": 1,
+      "label": "微信 3.x 图片缓存",
+      "kind": "app_rule",
+      "appIds": ["wechat"],
+      "requiresApps": ["wechat"],
+      "confidence": "candidate",
+      "root": {
+        "type": "known_folder",
+        "id": "Documents",
+        "subdirs": ["WeChat Files"]
+      },
+      "accountLevels": 1,
+      "attachSubdirs": ["FileStorage", "Image"],
+      "signature": { "requireDirs": ["FileStorage"] },
+      "allowedExts": ["dat", "png", "jpg", "jpeg", "gif"],
+      "verification": {
+        "status": "candidate",
+        "note": "实机可见 FileStorage\\Image 以 .dat 加密存储，按规划仅登记元数据、不解析内容"
       }
     },
     {
@@ -119,13 +141,35 @@
       "allowedExts": ["*"],
       "verification": {
         "status": "candidate",
-        "note": "路径来自规划书矩阵；需在真实微信 4.x 客户端确认锁定的 msg 库与可读附件目录"
+        "note": "相对结构已在迁移盘 D:\\WeChat\\xwechat_files 实机验证；Documents 默认位置本机未出现"
+      }
+    },
+    {
+      "ruleId": "wechat.4x.attach",
+      "ruleVersion": 1,
+      "label": "微信 4.x 聊天附件",
+      "kind": "app_rule",
+      "appIds": ["wechat"],
+      "requiresApps": ["wechat"],
+      "confidence": "candidate",
+      "root": {
+        "type": "known_folder",
+        "id": "Documents",
+        "subdirs": ["xwechat_files"]
+      },
+      "accountLevels": 1,
+      "attachSubdirs": ["msg", "attach"],
+      "signature": { "requireDirs": ["msg"] },
+      "allowedExts": ["*"],
+      "verification": {
+        "status": "candidate",
+        "note": "msg\\attach 目录存在；内容形态随版本变化，需按实际可读文件复核"
       }
     },
     {
       "ruleId": "qq.nt.file_recv",
-      "ruleVersion": 1,
-      "label": "QQ / TIM 接收文件",
+      "ruleVersion": 2,
+      "label": "QQ / TIM 接收文件（旧版 FileRecv）",
       "kind": "app_rule",
       "appIds": ["qq"],
       "requiresApps": ["qq"],
@@ -141,7 +185,53 @@
       "allowedExts": ["*"],
       "verification": {
         "status": "candidate",
-        "note": "路径来自规划书矩阵；NTQQ 图片目录需实机确认后单独加规则"
+        "note": "旧版 QQ 布局；本机 QQNT 9.x 已无 FileRecv，改用 qq.nt.nt_data_file"
+      }
+    },
+    {
+      "ruleId": "qq.nt.nt_data_file",
+      "ruleVersion": 1,
+      "label": "QQ NT 接收文件",
+      "kind": "app_rule",
+      "appIds": ["qq"],
+      "requiresApps": ["qq"],
+      "confidence": "verified",
+      "root": {
+        "type": "known_folder",
+        "id": "Documents",
+        "subdirs": ["Tencent Files"]
+      },
+      "accountLevels": 1,
+      "attachSubdirs": ["nt_qq", "nt_data", "File"],
+      "signature": { "requireDirs": ["nt_qq"] },
+      "allowedExts": ["*"],
+      "verification": {
+        "status": "verified",
+        "note": "实机验证：Documents\\Tencent Files\\<账号>\\nt_qq\\nt_data\\File（QQNT 9.x，含 .jpg 收文件）",
+        "verifiedOn": "2026-12-01"
+      }
+    },
+    {
+      "ruleId": "qq.nt.nt_data_pic",
+      "ruleVersion": 1,
+      "label": "QQ NT 聊天图片",
+      "kind": "app_rule",
+      "appIds": ["qq"],
+      "requiresApps": ["qq"],
+      "confidence": "verified",
+      "root": {
+        "type": "known_folder",
+        "id": "Documents",
+        "subdirs": ["Tencent Files"]
+      },
+      "accountLevels": 1,
+      "attachSubdirs": ["nt_qq", "nt_data", "Pic"],
+      "signature": { "requireDirs": ["nt_qq"] },
+      "allowedExts": ["png", "jpg", "jpeg", "webp", "gif"],
+      "verification": {
+        "status": "verified",
+        "note": "实机验证：nt_qq\\nt_data\\Pic 含 png/jpg 原图，可走离线 OCR",
+        "verifiedOn": "2026-12-01"
       }
     },
     {
@@ -199,8 +289,9 @@
       "signature": { "requireDirs": ["FileStorage"] },
       "allowedExts": ["*"],
       "verification": {
-        "status": "candidate",
-        "note": "迁移盘候选：仅在盘根或二级目录出现同名结构并通过签名时启用"
+        "status": "verified",
+        "note": "实机验证：D:\\WeChat\\WeChat Files\\<账号>\\FileStorage\\File（迁移盘，微信 3.x 结构）",
+        "verifiedOn": "2026-12-01"
       }
     },
     {
@@ -217,8 +308,9 @@
       "signature": { "requireDirs": ["msg"] },
       "allowedExts": ["*"],
       "verification": {
-        "status": "candidate",
-        "note": "迁移盘候选：仅在盘根或二级目录出现同名结构并通过签名时启用"
+        "status": "verified",
+        "note": "实机验证：D:\\WeChat\\xwechat_files\\<账号>\\msg\\file（迁移盘，微信 4.x 结构）",
+        "verifiedOn": "2026-12-01"
       }
     },
     {
@@ -231,12 +323,12 @@
       "confidence": "candidate",
       "root": { "type": "drive_probe", "names": ["Tencent Files"], "maxDepth": 2 },
       "accountLevels": 1,
-      "attachSubdirs": ["FileRecv"],
-      "signature": { "requireDirs": ["FileRecv"] },
+      "attachSubdirs": ["nt_qq", "nt_data", "File"],
+      "signature": { "requireDirs": ["nt_qq"] },
       "allowedExts": ["*"],
       "verification": {
         "status": "candidate",
-        "note": "迁移盘候选：仅在盘根或二级目录出现同名结构并通过签名时启用"
+        "note": "迁移盘候选：QQNT 结构已在 Documents 实机验证，迁移盘位置未实测"
       }
     }
   ]
