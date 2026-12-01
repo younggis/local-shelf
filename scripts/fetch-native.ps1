@@ -42,8 +42,17 @@ function Get-Sha256([string]$Path) {
 
 function Download([string]$Url, [string]$Target) {
     Write-Host "download $Url"
-    & curl.exe -sSL --fail --max-time 300 -o $Target $Url
-    if ($LASTEXITCODE -ne 0) { throw "download failed: $Url" }
+    # Release assets and model hosts are occasionally slow from CI networks; retry
+    # with backoff and keep the response body for diagnosis when it still fails.
+    & curl.exe -sSL --fail --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 20 --max-time 600 -o $Target $Url
+    if ($LASTEXITCODE -ne 0) {
+        $preview = ''
+        if (Test-Path $Target) {
+            $preview = (Get-Content $Target -TotalCount 1 -ErrorAction SilentlyContinue)
+            Remove-Item $Target -ErrorAction SilentlyContinue
+        }
+        throw "download failed ($LASTEXITCODE): $Url :: $preview"
+    }
 }
 
 New-Item -ItemType Directory -Force $Destination | Out-Null

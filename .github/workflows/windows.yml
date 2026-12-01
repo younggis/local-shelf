@@ -51,6 +51,14 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
+      - name: Cache native resources
+        uses: actions/cache@v4
+        with:
+          path: |
+            resources/native
+            resources/ocr
+          key: ${{ runner.os }}-native-${{ hashFiles('scripts/fetch-native.ps1') }}
+
       - name: Fetch native resources (PDFium + OCR models)
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-native.ps1
 
