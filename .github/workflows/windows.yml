@@ -92,9 +92,26 @@ jobs:
           pnpm run typecheck
           pnpm run build
 
+      - name: Cache NSIS bundler
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.LOCALAPPDATA }}\tauri\NSIS
+          key: ${{ runner.os }}-nsis-bundler-v1
+
       - name: Build NSIS installer
         working-directory: apps/desktop
-        run: pnpm tauri build --bundles nsis
+        shell: pwsh
+        run: |
+          # The bundler downloads the NSIS toolchain on first use and that fetch
+          # occasionally times out on hosted runners; retry a few times so a
+          # transient network failure does not fail the whole pipeline.
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            pnpm tauri build --bundles nsis
+            if ($LASTEXITCODE -eq 0) { exit 0 }
+            Write-Host "NSIS bundling attempt $attempt failed; retrying"
+            Start-Sleep -Seconds 10
+          }
+          exit 1
 
       - name: Record installer hashes
         shell: pwsh
