@@ -83,7 +83,7 @@ SQLite 的 `unicode61` 会把连续汉字当成一个 token，`报价单` 无法
 
 - 路径规则未经真实客户端验证的一律标「候选」，不宣称自动识别成功。
 - 目录枚举跳过重解析点（junction/symlink），避免循环与越界；代价是链接目录内容不被索引。
-- 云盘占位判定基于 `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`/`OFFLINE`，未调用 `CfGetPlaceholderStateFromAttributeTag` 细分提供商状态。
+- 云盘占位判定基于 `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`/`OFFLINE`，未调用 `CfGetPlaceholderStateFromAttributeTag` 细分提供商状态；占位标志参与「未变化」指纹，因此补水（属性清除）即使大小与修改时间不变也会重新解析。
 - 三字以上汉字查询用 trigram 精确匹配，代价是不支持词序重排的模糊匹配。
 - 混合检索/问答的检索服务尚未接入；模型 Provider、设置与降级提示已就位。
 

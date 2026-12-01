@@ -128,7 +128,12 @@ pub fn upsert_seen(
                 (Some(left), Some(right)) => left == right,
                 _ => true,
             };
-            let unchanged = size == meta.size && mtime == meta.mtime_ns && id_matches;
+            // A cloud placeholder becoming local (or the reverse) keeps size and
+            // mtime, so the placeholder flag is part of the fingerprint too;
+            // otherwise hydrated files would never be parsed.
+            let placeholder_changed = (was_placeholder != 0) != meta.is_cloud_placeholder;
+            let unchanged =
+                size == meta.size && mtime == meta.mtime_ns && id_matches && !placeholder_changed;
             if unchanged {
                 conn.execute(
                     "UPDATE file_paths

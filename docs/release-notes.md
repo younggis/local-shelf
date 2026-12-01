@@ -10,8 +10,8 @@
 | 项 | 值 |
 | --- | --- |
 | 文件 | `本地资料搜索_0.1.0_x64-setup.exe` |
-| 大小 | 34,845,417 字节（33.23 MiB） |
-| SHA-256 | `FF6B62A6A205572EC41DC9A22E1184D8D9CB22668465155646F1214E77BCD2CF` |
+| 大小 | 34,847,596 字节（33.23 MiB） |
+| SHA-256 | `0EF1B6C22237B2CC3DF4FA3B6E9583F126040FCD895D9E2F071BEA96D75E009B` |
 
 安装包内含：桌面程序、`extract-worker.exe`（独立解析进程）、`native/pdfium.dll`、`ocr/det.onnx` + `ocr/rec.onnx` + `ocr/keys.txt`、只读来源规则。
 
