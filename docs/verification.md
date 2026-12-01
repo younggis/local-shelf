@@ -1,0 +1,104 @@
+# 验证记录
+
+记录实际执行过的命令、环境与结果。未经实机验证的项目单独列在最后。
+
+- 日期：2026-12-01
+- 机器：Windows 11 家庭版中文版，版本 10.0.26300，x64，CPU 4 核以上，SSD，普通用户（非管理员）
+- 工具链：Rust 1.100.0（x86_64-pc-windows-msvc，rustup 固定）、Node 26.13.0、pnpm 10.33.0、WebView2 Runtime 158.0.4370.45、Visual Studio Build Tools 17.14（MSVC 14.44 + Windows SDK 10.0.26100）
+- 素材：`scripts/make-fixtures.py` 生成的合成夹具（DOCX/XLSX/PPTX/扫描 PDF/中文 PNG/GB18030 文本/重复内容/同名不同内容/空文件/损坏 DOCX/未知格式）
+
+## 1. 静态检查
+
+| 命令 | 结果 |
+| --- | --- |
+| `cargo fmt --all -- --check` | 通过 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 通过（0 warning） |
+| `pnpm run typecheck`（apps/desktop） | 通过 |
+| `pnpm run build`（apps/desktop） | 通过，产物 `dist/`（JS 120 KB / CSS 11 KB） |
+
+## 2. 自动化测试
+
+`cargo test --workspace`：**89 个测试全部通过**（0 失败、0 忽略）。
+
+| 测试集 | 数量 | 覆盖内容 |
+| --- | --- | --- |
+| search-core 单元测试 | 33 | 中文分词/trigram/数字归一化/FTS 转义、路径键、调度补做、游标排序、规则发现、迁移与 FTS 自检 |
+| search-core 集成 `pipeline` | 9 | 发现→登记→扫描→入队→解析→搜索→打开；覆盖/移动/删除/取消/停用来源/失败遍历 |
+| extract-worker 单元测试 | 31 | 编码回退、CSV 引号、DOCX 表格、PPTX 幻灯片、XLSX 数字、分块、格式识别、CTC 解码、阅读顺序 |
+| extract-worker `pdf_native` | 5 | 真实 PDFium 载入、页面文本、扫描页标记、损坏 PDF、引擎就绪 |
+| extract-worker `pdf_unavailable` | 2 | 缺少 PDFium 时返回 `pdf_unavailable`，不 panic |
+| extract-worker `ocr_native` | 3 | 真实 PP-OCRv4 识别中文截图、扫描 PDF 逐页 OCR、无模型时返回 `ocr_unavailable` |
+| platform-win 单元测试 | 1 | 客户端名称分类（企业微信/微信/WPS/QQ） |
+| model-client 单元测试 | 5 | 维度/非有限值/零范数校验、Mock 嵌入确定性、余弦边界 |
+
+### 真实 Windows 端到端冒烟
+
+```
+cargo run -p platform-win --example smoke -- --root tests/fixtures/generated/home --data target/smoke-data --query 报价单
+```
+
+实际输出（节选）：
+
+```
+known folders: 桌面/文档/下载/图片/OneDrive 全部解析成功
+installed apps: ["office", "qq", "wechat", "wecom"]
+discovered sources: 6（含真实企业微信缓存 WXWork\1688856942862273\Cache\File）
+rule reports: 6 matched / 13 total
+sqlite 3.53.2 fts5=true trigram=true wal=true
+scan #1 state=Completed processed=18 discovered=18 errors=0 complete=true queued=17 in 9 ms
+engine: pdf_ready=true ocr_ready=true
+extraction: extracted=14 failed=0
+query "报价单": 9 hits
+  报价单截图.png   kinds=[FileName, Ocr]  片段：报价单 含税总价12,000元 报价日期2026-11-30
+  报价单.xlsx     kinds=[FileName]
+  飞书报价单.pdf  kinds=[FileName, Ocr]  片段：报价单 客户：示例科技有限公司 含税总价：12,000元 …
+  本地搜索验收-报价单.docx kinds=[Body, FileName] 片段含表格单元格
+  合同-GB18030.txt kinds=[Body]（GB18030 解码成功）
+SMOKE OK
+```
+
+这覆盖了核心验收场景的前半段：三类来源（微信目录的 Excel、下载目录的飞书 PDF、图片目录的截图）都能被同一条查询找回，并带有可回指定位。
+
+### 安装版实机验收（当前用户，非管理员）
+
+| 步骤 | 操作 | 实测结果 |
+| --- | --- | --- |
+| 全新安装 | `本地资料搜索_0.1.0_x64-setup.exe /S` | 退出码 0；安装到 `%LOCALAPPDATA%\本地资料搜索`，无 UAC |
+| 资源打包 | 检查安装目录 | `extract-worker.exe`、`native\pdfium.dll`、`ocr\{det,rec}.onnx,keys.txt`、`source-rules\source-rules.json` 全部就位 |
+| 首次扫描 | 启动程序 | 自动发现 6 个来源；**首批可搜文件名 4.4 秒**；29,665 个文件元数据 **52.6 秒**完成，0 错误 |
+| 增量扫描 | 计划触发 Daily | 29,668 个文件、42 秒完成，新增 15,686 |
+| 中文正文搜索 | 搜索页输入「报价单」 | 2 条结果、9 ms；`acceptance-smoke.txt` 命中「正文」，片段高亮「报价单」 |
+| 打开原件 | 结果行「打开」按钮（UI Automation 触发） | ShellExecuteW 打开 Notepad，标题 `acceptance-smoke.txt - Notepad` |
+| 关闭窗口 | 窗口关闭按钮 | 窗口隐藏、进程存活（托盘） |
+| 单实例 | 再次运行 exe | 恢复已有窗口，进程数仍为 1 |
+| 升级安装 | 覆盖安装新构建 | 退出码 0；程序被替换；索引数据保留 |
+| 卸载 | `uninstall.exe /S` | 安装目录与卸载项删除；HKCU Run 自启项被清除；索引数据目录保留 |
+
+扫描吞吐优化记录：首版对每个文件 `CreateFileW` 取卷/文件 ID，29k 文件耗时约 8 分钟；改为使用目录枚举自带元数据、仅在解析时按需取文件标识后，29.6k 文件 52.6 秒完成（约 560 文件/秒，5 万文件推算约 90 秒，满足 120 秒目标）。解析改为一进程多请求 + 并行通道（默认 2 条）后，OCR 密集队列从 1.3 个/秒提升到 7.6 个/秒。
+
+### OCR 精度实测
+
+- 中文截图（1000×420，黑体 96px）：`报价单` 置信度 1.000，`含税总价12,000元` 0.982，`报价日期2026-11-30` 0.999。
+- 扫描版 PDF（A4 150dpi 渲染）：识别出标题、客户、金额、交付周期，页码定位 `page=1`。
+- 关键修复：DB 检测输出收缩文字核，必须 unclip（`area × 1.6 / perimeter`）才能覆盖完整字形；未 unclip 时首字被裁成「服价单」。
+
+## 3. 原生依赖
+
+| 项 | 结果 |
+| --- | --- |
+| FTS5 | 运行时 `CREATE VIRTUAL TABLE … fts5` 成功；SQLite 3.53.2（bundled） |
+| trigram | 运行时创建成功，三字中文子串命中 |
+| PDFium | `chromium/8193`，SHA-256 校验后从 `resources/native` 加载；真实 PDF 文本抽取通过 |
+| ONNX Runtime | ort 2.0.0-rc.15，静态链接；PP-OCRv4 det/rec 模型加载成功 |
+| NSIS | `pnpm tauri build --bundles nsis` 产出安装包（见 `docs/release-notes.md`） |
+
+## 4. 未验证 / 待实机确认
+
+1. **真实客户端目录规则**：本机没有微信、QQ 客户端，`wechat.3x/4x`、`qq.nt` 规则只用合成目录验证了结构签名，仍标记「候选」。企业微信缓存目录真实命中，但未验证附件类型完整性。
+2. **托盘菜单项与定时触发**：「关闭窗口留在托盘」「再次启动恢复窗口」已实测；托盘右键菜单的「立即更新 / 完全退出」、登录自启后的后台启动、23:00 定时与关机补做需要人工点击/等待一个完整日程，尚未逐项记录。补做判定逻辑有单元测试。
+3. **云盘占位**：本机 OneDrive 未放置在线占位文件，占位判定仅按属性位实现，未做「不触发下载」实测。
+4. **长路径 / 硬链接 / 拒绝访问 / 重解析点**：代码路径已实现（`\\?\`、文件 ID、重解析点跳过），未逐项实机验收。
+5. **Windows CI**：`.github/workflows/windows.yml` 已写入，但未在本仓库实际运行。
+6. **模型与问答**：Ollama 未安装，`get_model_status` 的「已连接」分支未实测；未连接分支返回明确状态。混合检索与 RAG 未接入。
+7. **大规模性能**：5 万文件推算约 90 秒（29.6k 实测 52.6 秒），未在 5 万文件夹具上直接测量；全文查询 P95 未测。
+8. **照片类图片 OCR**：全盘首次索引时大量照片进入 OCR 队列，实测约 7.6 个/秒；未做「跳过明显非文字图片」的优化。

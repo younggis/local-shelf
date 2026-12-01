@@ -1,0 +1,105 @@
+name: windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  RUSTUP_TOOLCHAIN: "1.100.0"
+
+jobs:
+  test-and-package:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
+          rustc --version
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install pnpm
+        run: npm install -g pnpm@10
+
+      - name: Install Python (fixtures)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python fixture libraries
+        run: pip install pillow python-docx openpyxl python-pptx
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Fetch native resources (PDFium + OCR models)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-native.ps1
+
+      - name: Generate fixtures
+        run: python scripts/make-fixtures.py
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Workspace tests
+        run: cargo test --workspace
+
+      - name: Windows end-to-end smoke
+        run: cargo run -p platform-win --example smoke -- --root tests/fixtures/generated/home --data target/smoke-data --query 报价单
+
+      - name: Frontend typecheck
+        working-directory: apps/desktop
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm run build
+
+      - name: Build extraction sidecar
+        run: |
+          cargo build -p extract-worker --release --bin extract-worker
+          New-Item -ItemType Directory -Force apps/desktop/src-tauri/binaries | Out-Null
+          Copy-Item target/release/extract-worker.exe apps/desktop/src-tauri/binaries/extract-worker-x86_64-pc-windows-msvc.exe -Force
+
+      - name: Build NSIS installer
+        working-directory: apps/desktop
+        run: pnpm tauri build --bundles nsis
+
+      - name: Record installer hashes
+        shell: pwsh
+        run: |
+          Get-ChildItem target/release/bundle/nsis -Filter *.exe | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+            "$($_.Name) $hash" | Out-File -Append -Encoding utf8 target/installer-hashes.txt
+            Write-Host "$($_.FullName) $hash"
+          }
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: localsearch-nsis
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/installer-hashes.txt
+          if-no-files-found: error

@@ -1,0 +1,243 @@
+{
+  "schema": 1,
+  "name": "Windows 本地资料搜索 · 来源规则",
+  "updatedFor": "0.1.0",
+  "rules": [
+    {
+      "ruleId": "windows.desktop",
+      "ruleVersion": 1,
+      "label": "桌面",
+      "kind": "known_folder",
+      "appIds": [],
+      "confidence": "verified",
+      "root": { "type": "known_folder", "id": "Desktop" },
+      "allowedExts": ["*"],
+      "verification": {
+        "status": "verified",
+        "note": "运行时通过 SHGetKnownFolderPath 解析，支持 OneDrive 重定向",
+        "verifiedOn": "Windows 11 24H2 x64"
+      }
+    },
+    {
+      "ruleId": "windows.documents",
+      "ruleVersion": 1,
+      "label": "文档",
+      "kind": "known_folder",
+      "appIds": [],
+      "confidence": "verified",
+      "root": { "type": "known_folder", "id": "Documents" },
+      "allowedExts": ["*"],
+      "verification": {
+        "status": "verified",
+        "note": "运行时通过 SHGetKnownFolderPath 解析，支持 OneDrive 重定向",
+        "verifiedOn": "Windows 11 24H2 x64"
+      }
+    },
+    {
+      "ruleId": "windows.downloads",
+      "ruleVersion": 1,
+      "label": "下载",
+      "kind": "known_folder",
+      "appIds": [],
+      "confidence": "verified",
+      "root": { "type": "known_folder", "id": "Downloads" },
+      "allowedExts": ["*"],
+      "verification": {
+        "status": "verified",
+        "note": "运行时通过 SHGetKnownFolderPath 解析；同名文件来自不同客户端时保留通用标签",
+        "verifiedOn": "Windows 11 24H2 x64"
+      }
+    },
+    {
+      "ruleId": "windows.pictures",
+      "ruleVersion": 1,
+      "label": "图片",
+      "kind": "known_folder",
+      "appIds": [],
+      "confidence": "verified",
+      "root": { "type": "known_folder", "id": "Pictures" },
+      "allowedExts": ["*"],
+      "verification": {
+        "status": "verified",
+        "note": "运行时通过 SHGetKnownFolderPath 解析",
+        "verifiedOn": "Windows 11 24H2 x64"
+      }
+    },
+    {
+      "ruleId": "windows.onedrive",
+      "ruleVersion": 1,
+      "label": "OneDrive 同步目录",
+      "kind": "known_folder",
+      "appIds": [],
+      "confidence": "verified",
+      "root": { "type": "known_folder", "id": "OneDrive" },
+      "allowedExts": ["*"],
+      "verification": {
+        "status": "verified",
+        "note": "仅在系统实际存在同步根时登记；在线占位文件只读元数据",
+        "verifiedOn": "Windows 11 24H2 x64"
+      }
+    },
+    {
+      "ruleId": "wechat.3x.attachments",
+      "ruleVersion": 1,
+      "label": "微信 3.x 文件",
+      "kind": "app_rule",
+      "appIds": ["wechat"],
+      "requiresApps": ["wechat"],
+      "confidence": "candidate",
+      "root": {
+        "type": "known_folder",
+        "id": "Documents",
+        "subdirs": ["WeChat Files"]
+      },
+      "accountLevels": 1,
+      "attachSubdirs": ["FileStorage", "File"],
+      "signature": { "requireDirs": ["FileStorage"] },
+      "allowedExts": ["*"],
+      "verification": {
+        "status": "candidate",
+        "note": "路径来自规划书矩阵；需在真实微信 3.9 客户端确认后升级为 verified"
+      }
+    },
+    {
+      "ruleId": "wechat.4x.attachments",
+      "ruleVersion": 1,
+      "label": "微信 4.x 文件",
+      "kind": "app_rule",
+      "appIds": ["wechat"],
+      "requiresApps": ["wechat"],
+      "confidence": "candidate",
+      "root": {
+        "type": "known_folder",
+        "id": "Documents",
+        "subdirs": ["xwechat_files"]
+      },
+      "accountLevels": 1,
+      "attachSubdirs": ["msg", "file"],
+      "signature": { "requireDirs": ["msg"] },
+      "allowedExts": ["*"],
+      "verification": {
+        "status": "candidate",
+        "note": "路径来自规划书矩阵；需在真实微信 4.x 客户端确认锁定的 msg 库与可读附件目录"
+      }
+    },
+    {
+      "ruleId": "qq.nt.file_recv",
+      "ruleVersion": 1,
+      "label": "QQ / TIM 接收文件",
+      "kind": "app_rule",
+      "appIds": ["qq"],
+      "requiresApps": ["qq"],
+      "confidence": "candidate",
+      "root": {
+        "type": "known_folder",
+        "id": "Documents",
+        "subdirs": ["Tencent Files"]
+      },
+      "accountLevels": 1,
+      "attachSubdirs": ["FileRecv"],
+      "signature": { "requireDirs": ["FileRecv"] },
+      "allowedExts": ["*"],
+      "verification": {
+        "status": "candidate",
+        "note": "路径来自规划书矩阵；NTQQ 图片目录需实机确认后单独加规则"
+      }
+    },
+    {
+      "ruleId": "wecom.attachments",
+      "ruleVersion": 1,
+      "label": "企业微信文件",
+      "kind": "app_rule",
+      "appIds": ["wecom"],
+      "requiresApps": ["wecom"],
+      "confidence": "candidate",
+      "root": {
+        "type": "known_folder",
+        "id": "Documents",
+        "subdirs": ["WXWork"]
+      },
+      "accountLevels": 1,
+      "attachSubdirs": ["Cache", "File"],
+      "signature": { "requireDirs": ["Cache"] },
+      "allowedExts": ["*"],
+      "verification": {
+        "status": "candidate",
+        "note": "路径来自规划书矩阵；未在真实企业微信版本上验证"
+      }
+    },
+    {
+      "ruleId": "baidunetdisk.downloads",
+      "ruleVersion": 1,
+      "label": "百度网盘下载",
+      "kind": "app_rule",
+      "appIds": ["baidunetdisk"],
+      "confidence": "candidate",
+      "root": {
+        "type": "known_folder",
+        "id": "Downloads",
+        "subdirs": ["BaiduNetdiskDownload"]
+      },
+      "signature": {},
+      "allowedExts": ["*"],
+      "verification": {
+        "status": "candidate",
+        "note": "客户端默认落地目录；自定义深层目录需用户在来源页补加"
+      }
+    },
+    {
+      "ruleId": "wechat.3x.migrated",
+      "ruleVersion": 1,
+      "label": "微信 3.x 文件（迁移盘）",
+      "kind": "app_rule",
+      "appIds": ["wechat"],
+      "requiresApps": ["wechat"],
+      "confidence": "candidate",
+      "root": { "type": "drive_probe", "names": ["WeChat Files"], "maxDepth": 2 },
+      "accountLevels": 1,
+      "attachSubdirs": ["FileStorage", "File"],
+      "signature": { "requireDirs": ["FileStorage"] },
+      "allowedExts": ["*"],
+      "verification": {
+        "status": "candidate",
+        "note": "迁移盘候选：仅在盘根或二级目录出现同名结构并通过签名时启用"
+      }
+    },
+    {
+      "ruleId": "wechat.4x.migrated",
+      "ruleVersion": 1,
+      "label": "微信 4.x 文件（迁移盘）",
+      "kind": "app_rule",
+      "appIds": ["wechat"],
+      "requiresApps": ["wechat"],
+      "confidence": "candidate",
+      "root": { "type": "drive_probe", "names": ["xwechat_files"], "maxDepth": 2 },
+      "accountLevels": 1,
+      "attachSubdirs": ["msg", "file"],
+      "signature": { "requireDirs": ["msg"] },
+      "allowedExts": ["*"],
+      "verification": {
+        "status": "candidate",
+        "note": "迁移盘候选：仅在盘根或二级目录出现同名结构并通过签名时启用"
+      }
+    },
+    {
+      "ruleId": "qq.migrated",
+      "ruleVersion": 1,
+      "label": "QQ 接收文件（迁移盘）",
+      "kind": "app_rule",
+      "appIds": ["qq"],
+      "requiresApps": ["qq"],
+      "confidence": "candidate",
+      "root": { "type": "drive_probe", "names": ["Tencent Files"], "maxDepth": 2 },
+      "accountLevels": 1,
+      "attachSubdirs": ["FileRecv"],
+      "signature": { "requireDirs": ["FileRecv"] },
+      "allowedExts": ["*"],
+      "verification": {
+        "status": "candidate",
+        "note": "迁移盘候选：仅在盘根或二级目录出现同名结构并通过签名时启用"
+      }
+    }
+  ]
+}

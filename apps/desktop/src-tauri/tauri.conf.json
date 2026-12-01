@@ -1,0 +1,62 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "本地资料搜索",
+  "version": "0.1.0",
+  "identifier": "com.knowledgebase.localsearch",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "本地资料搜索",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 900,
+        "minHeight": 600,
+        "resizable": true,
+        "center": true,
+        "visible": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "Local Search",
+    "copyright": "MIT OR Apache-2.0",
+    "category": "Productivity",
+    "shortDescription": "Windows 本地资料搜索",
+    "longDescription": "使用当前 Windows 用户权限自动发现并索引桌面、文档、下载、图片与应用落地目录，支持文件名、正文与图片文字搜索，双击可打开原件。",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/256x256.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "resources": {
+      "../../../resources/native/pdfium.dll": "native/pdfium.dll",
+      "../../../resources/ocr/det.onnx": "ocr/det.onnx",
+      "../../../resources/ocr/rec.onnx": "ocr/rec.onnx",
+      "../../../resources/ocr/keys.txt": "ocr/keys.txt",
+      "../../../resources/source-rules/source-rules.json": "source-rules/source-rules.json"
+    },
+    "externalBin": ["binaries/extract-worker"],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false,
+        "languages": ["SimpChinese", "English"],
+        "installerIcon": "icons/icon.ico"
+      }
+    }
+  }
+}

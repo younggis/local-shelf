@@ -1,0 +1,103 @@
+# 实施记录
+
+记录关键决策、实测结论与未验证边界。日期：2026-12-01，环境：Windows 11 家庭版中文版（10.0.26300，x64）、Rust 1.100.0（x86_64-pc-windows-msvc）、Node 26.13、pnpm 10.33、WebView2 158.0.4370.45。
+
+## 1. 环境实测（M0）
+
+| 项目 | 结果 | 证据 |
+| --- | --- | --- |
+| Rust + MSVC 链接 | 通过 | hello world 编译运行成功；`vcvars64.bat`、Windows SDK 10.0.26100 存在 |
+| SQLite / FTS5 | 通过（bundled 3.53–3.54） | `Database::self_check()` 运行时探测 FTS5 与 trigram |
+| PDFium | 通过 | `chromium/8193` 的 `pdfium.dll`（SHA-256 `C77F05…`）从应用私有目录绑定，真实 PDF 文本抽取成功 |
+| 离线 OCR | 通过 | PP-OCRv4 mobile det+rec + `ppocr_keys_v1.txt`，ONNX Runtime 静态链接；截图与扫描版 PDF 均识别出「报价单」 |
+| NSIS 打包 | 通过 | `pnpm tauri build --bundles nsis` 产出当前用户安装包，见 `docs/release-notes.md` |
+
+依赖来源与校验和固化在 `scripts/fetch-native.ps1`：下载后校验 SHA-256，不匹配立即失败。
+
+## 2. 中文检索设计
+
+SQLite 的 `unicode61` 会把连续汉字当成一个 token，`报价单` 无法匹配 `报价`。因此索引写入的是**派生 token 流**（原文仍保存在 `chunks.text`）：
+
+- 汉字连续串展开为重叠**二元组**（`报价`、`价单`），三字及以上额外保留整串；
+- 拉丁词与数字保留整 token；`12,000` 额外写入 `12000`，因此逗号、连字符不影响编号检索；
+- 三字以上汉字查询走独立的 **trigram** 表做精确子串匹配；
+- 单字查询只查文件名（BIGRAM 索引没有单字），结果页标注「单字查询只匹配文件名」，不会退化成全库 LIKE；
+- 用户输入先按 FTS5 字符串字面量引用并加倍内部引号，`"`、`-`、`(` 等语法字符不能逃逸出表达式。
+
+排序是固定、可回归的：文件名完全匹配 1000 > 前缀 500 > 子串 250 > 文件名 FTS ≤100 > 正文 FTS ≤50，其后按修改时间、路径 ID 稳定排序，游标为 `(score, mtime, path_id)` 的 keyset。
+
+## 3. 路径与来源
+
+- `path_key`：分隔符统一为 `\`、整体小写、去掉末尾分隔符（盘根除外）、保留 `\\?\` 前缀；数据库同时保存原始显示路径，打开文件只用显示路径。
+- 显示路径会去掉 `\\?\` 前缀（`paths::clean_display`），长路径仍用原始路径访问。
+- 同一文件可属于多个来源（例如 `文档` 与 `微信 4.x` 的账户目录嵌套）。关闭某个来源只移除该来源的归属，若仍有启用来源覆盖该文件，它继续可搜——与规划书 §3.3「同一目录只扫一次、保留通用标签」一致。
+- 嵌套根只做一次物理扫描，文件同时链接到所有覆盖它的来源。
+
+### 删除保护
+
+只有同时满足以下条件才把路径标记为失效：
+
+1. 该来源根目录枚举完成（`WalkSummary.complete`）；
+2. 扫描未被取消；
+3. 该路径在这次扫描中没有被再次看到。
+
+任何目录访问失败都会把相关来源标记为 `partial`，并跳过删除判定。取消扫描同样不删除。
+
+## 4. 提取与 OCR
+
+- 打包版本通过 **独立进程** `extract-worker.exe`（NDJSON，单次请求带硬超时 150 秒）解析文件；进程崩溃不会带走桌面应用。开发环境若找不到 sidecar 则退回进程内引擎，行为一致。
+- 编码顺序：BOM（UTF-8/UTF-16）→ 严格 UTF-8 → GB18030 回退；截断时报告「已部分索引」。
+- DOCX 读 `word/document.xml` 的段落、表格单元格；PPTX 按 `slideN.xml` 提取 `<a:t>`；XLSX 用 calamine 按工作表读取并保留表头；PDF 逐页提取，页文本过少时判定为需要 OCR。
+- OCR：DB 检测输出的是**收缩后的文字核**，必须按 PaddleOCR 的公式 unclip（`offset = area × 1.6 / perimeter`）才能覆盖完整字形；缺少这一步时首字被裁掉（实测「报」被识别为「服」）。unclip 后同一张截图三类文本置信度 0.98–1.00。
+- 检测按连通域得到字符级框，识别前按同行、间距阈值合并为**行框**，CTC 在行级上下文下准确率明显更高。
+- 扫描版 PDF：PDFium 渲染页面（目标宽度 1600）后送入同一 OCR 管线，结果带 `page` 与归一化框。
+
+## 5. 调度与恢复
+
+- 每日模式用本地时钟计算「最近一个应执行时刻」，与最近成功时间比较决定是否补做；同一计划日只成功一次。本地时钟跳变会重新计算下一次时刻。
+- 空闲模式检测 `GetLastInputInfo` 的空闲秒数；最近 60 分钟内已成功则不再触发，避免空闲期间反复扫描。
+- 手动/计划触发都走同一管线：已有任务运行时直接合并请求，不重复创建全量任务。
+- 启动时把过期租约的 `running` 作业退回队列，并把未完成的扫描批次标记为 `cancelled`（不作为删除依据）。
+
+## 6. 规则状态
+
+| rule_id | 说明 | 置信度 | 验证情况 |
+| --- | --- | --- | --- |
+| windows.desktop / documents / downloads / pictures | 系统已知文件夹 | 已验证 | 本机 `SHGetKnownFolderPath` 实跑，含 OneDrive 重定向 |
+| windows.onedrive | OneDrive 同步根 | 已验证 | 仅在目录实际存在时登记 |
+| wechat.3x.attachments | `Documents\WeChat Files\<账号>\FileStorage\File` | 候选 | 结构签名通过合成夹具；**未在真实微信 3.x 客户端确认** |
+| wechat.4x.attachments | `Documents\xwechat_files\<账号>\msg\file` | 候选 | 同上；本机无微信客户端 |
+| qq.nt.file_recv | `Documents\Tencent Files\<账号>\FileRecv` | 候选 | 同上；本机无 QQ 客户端 |
+| wecom.attachments | `Documents\WXWork\<账号>\Cache\File` | 候选 | 本机实测命中真实企业微信缓存目录（`WXWork\1688856942862273\Cache\File`），但未验证附件类型与版本 |
+| baidunetdisk.downloads | `Downloads\BaiduNetdiskDownload` | 候选 | 未安装客户端，未验证 |
+| wechat/qq 迁移盘规则 | D/E 盘盘根或二级同名目录 + 签名 | 候选 | 未实机验证，默认仅在签名匹配时启用 |
+
+规则只描述目录、枚举与签名，不含脚本或任意命令（`resources/source-rules/source-rules.json`）。
+
+## 7. 已知取舍
+
+- 路径规则未经真实客户端验证的一律标「候选」，不宣称自动识别成功。
+- 目录枚举跳过重解析点（junction/symlink），避免循环与越界；代价是链接目录内容不被索引。
+- 云盘占位判定基于 `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`/`OFFLINE`，未调用 `CfGetPlaceholderStateFromAttributeTag` 细分提供商状态。
+- 三字以上汉字查询用 trigram 精确匹配，代价是不支持词序重排的模糊匹配。
+- 混合检索/问答的检索服务尚未接入；模型 Provider、设置与降级提示已就位。
+
+## 8. 性能实测与调优（2026-12-01）
+
+| 阶段 | 变更 | 实测 |
+| --- | --- | --- |
+| 初版 | 每个文件 `CreateFileW` 取卷序列号/文件 ID | 29k 文件约 8 分钟（~56 文件/秒） |
+| 优化 1 | 目录枚举自带元数据（`DirEntry::metadata`），文件标识按需获取 | 29,665 文件 52.6 秒（~560 文件/秒），首批 4.4 秒 |
+| 初版解析 | 每个文件启动一次 `extract-worker.exe` | OCR 密集队列约 1.3 个/秒 |
+| 优化 2 | 常驻 worker + 请求复用 + 按通道池化，默认 2 条并行通道 | 7.6 个/秒（约 6 倍） |
+
+同时收紧了单文件预算，避免一个文件拖住队列：
+
+- 单文件解码文本上限 512 KiB、最多 300 个片段，超出标记「已部分索引」；
+- 不再把 `json/xml/log` 与源码文件当正文索引（仅文件名），这类机器生成内容曾在一个文件里产生数万片段、显著拖慢并稀释搜索。
+
+## 9. 进程与资源
+
+- `extract-worker.exe` 常驻，按通道复用；请求超时（150 秒）或进程退出时杀掉并重建，文件回退到进程内引擎，因此单个坏文件不会卡住队列。
+- OCR 会话与 PDFium 绑定均为进程级单例，由互斥锁串行保护；ONNX Runtime 静态链接，安装目录只需模型文件。
+- 数据库单写者 + WAL；解析在数据库事务之外进行，只有提交片段时短暂持有写锁。
