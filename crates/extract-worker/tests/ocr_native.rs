@@ -123,6 +123,33 @@ fn scanned_pdf_is_ocrd_page_by_page() {
 }
 
 #[test]
+fn tiny_images_are_skipped_without_running_ocr() {
+    let engine = OcrEngine::new(Some(models_dir()));
+    if !engine.ready() {
+        eprintln!("skipping: OCR models missing");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("avatar.png");
+    let image = image::RgbImage::from_pixel(32, 32, image::Rgb([200, 30, 30]));
+    image.save(&path).expect("save png");
+
+    let started = std::time::Instant::now();
+    let outcome = engine.recognize(&path, &ExtractBudget::default());
+    assert_eq!(outcome.status, ExtractStatus::Ok);
+    assert!(outcome.chunks.is_empty());
+    assert!(
+        outcome.detail.as_deref().unwrap_or("").contains("跳过"),
+        "detail: {:?}",
+        outcome.detail
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "dimension check must not decode or run the model"
+    );
+}
+
+#[test]
 fn image_without_models_is_reported_not_silently_dropped() {
     let engine = OcrEngine::new(None);
     let image = fixtures_dir()

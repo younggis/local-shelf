@@ -190,6 +190,31 @@ fn run_pipeline(
         )
     };
 
+    // Semantic index: only when the user enabled it. Failures never touch the
+    // keyword index — the pipeline reports and continues.
+    if settings.embedding_enabled {
+        if let Some(embedder) = crate::model_runtime::build_embedder(&settings) {
+            let deadline = Duration::from_secs(300);
+            match search_core::embed::drain(&state.db, embedder.as_ref(), deadline, &state.cancel) {
+                Ok(report) => {
+                    tracing::info!(
+                        embedded = report.embedded,
+                        remaining = report.remaining,
+                        "embedding pass finished"
+                    );
+                    let _ = app.emit("embed://done", &report);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "embedding pass failed");
+                    let _ = app.emit(
+                        "embed://error",
+                        serde_json::json!({ "message": error.message() }),
+                    );
+                }
+            }
+        }
+    }
+
     Ok(PipelineSummary {
         scan_id: outcome.scan_id,
         state: outcome.state,

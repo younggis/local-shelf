@@ -39,6 +39,9 @@ pub fn load(conn: &Connection) -> Result<Settings> {
             if settings.embedding_model.is_empty() {
                 settings.embedding_model = "bge-m3".to_string();
             }
+            if settings.embedding_dims == 0 {
+                settings.embedding_dims = 1024;
+            }
             Ok(settings)
         }
         None => Ok(Settings::default()),

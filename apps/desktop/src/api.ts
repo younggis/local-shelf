@@ -1,14 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  Answer,
   Bootstrap,
   CoreErrorPayload,
+  EmbedReport,
   IndexStatus,
   ModelStatus,
+  ModelTestResult,
   RuntimeStatus,
   ScanProgress,
   SearchPage,
   SearchRequest,
+  SemanticCoverage,
   Settings,
   Source,
   RuleReport,
@@ -38,6 +42,11 @@ export const api = {
   refreshRules: () => invoke<Source[]>("refresh_rules"),
   setAutostart: (enabled: boolean) => invoke<void>("set_autostart", { enabled }),
   modelStatus: () => invoke<ModelStatus>("get_model_status"),
+  testModel: () => invoke<ModelTestResult>("test_model"),
+  ask: (question: string, sourceIds?: number[]) =>
+    invoke<Answer>("ask", { request: { question, sourceIds: sourceIds ?? [] } }),
+  buildEmbeddings: () => invoke<EmbedReport>("build_embeddings"),
+  semanticCoverage: () => invoke<SemanticCoverage>("semantic_coverage"),
   showMainWindow: () => invoke<void>("show_main_window"),
 };
 

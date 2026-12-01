@@ -4,12 +4,17 @@ import { computed, ref, watch } from "vue";
 import AppIcon from "../components/AppIcon.vue";
 import { api, errorMessage } from "../api";
 import { notify, refreshBootstrap, store } from "../store";
-import type { ModelStatus, Settings } from "../types";
+import type { Answer, EmbedReport, ModelStatus, ModelTestResult, Settings } from "../types";
 
 const draft = ref<Settings | null>(null);
 const saving = ref(false);
 const testing = ref(false);
+const building = ref(false);
+const asking = ref(false);
 const status = ref<ModelStatus | null>(null);
+const testResult = ref<ModelTestResult | null>(null);
+const embedReport = ref<EmbedReport | null>(null);
+const answer = ref<Answer | null>(null);
 const question = ref("");
 
 watch(
@@ -22,6 +27,7 @@ watch(
 
 const capabilities = computed(() => store.bootstrap?.capabilities);
 const modelEnabled = computed(() => draft.value?.embeddingEnabled || draft.value?.chatEnabled);
+const coverage = computed(() => status.value?.coverage ?? null);
 
 const dirty = computed(() => {
   if (!draft.value || !store.bootstrap) return false;
@@ -42,13 +48,23 @@ async function save() {
   }
 }
 
+async function refreshStatus() {
+  try {
+    status.value = await api.modelStatus();
+  } catch (error) {
+    notify(errorMessage(error), "error");
+  }
+}
+
 async function testConnection() {
   if (draft.value && dirty.value) await save();
   testing.value = true;
+  testResult.value = null;
   try {
-    status.value = await api.modelStatus();
-    if (status.value.reachable) notify("已连接本机模型服务", "success");
-    else notify(status.value.detail, "error");
+    testResult.value = await api.testModel();
+    if (testResult.value.reachable) notify("模型服务可达", "success");
+    else notify(testResult.value.detail, "error");
+    await refreshStatus();
   } catch (error) {
     notify(errorMessage(error), "error");
   } finally {
@@ -56,9 +72,68 @@ async function testConnection() {
   }
 }
 
-function ask() {
-  notify("问答功能会在模型与向量索引就绪后启用；当前关键词搜索完全可用。", "info");
+async function buildEmbeddings() {
+  if (draft.value && dirty.value) await save();
+  building.value = true;
+  embedReport.value = null;
+  try {
+    embedReport.value = await api.buildEmbeddings();
+    await refreshStatus();
+    notify(
+      `向量索引完成 ${embedReport.value.embedded} 个片段，剩余 ${embedReport.value.remaining}`,
+      "success",
+    );
+  } catch (error) {
+    notify(errorMessage(error), "error");
+  } finally {
+    building.value = false;
+  }
 }
+
+async function ask() {
+  const text = question.value.trim();
+  if (!text) return;
+  if (draft.value && dirty.value) await save();
+  asking.value = true;
+  answer.value = null;
+  try {
+    answer.value = await api.ask(text);
+  } catch (error) {
+    notify(errorMessage(error), "error");
+  } finally {
+    asking.value = false;
+  }
+}
+
+async function openEvidence(pathId: number) {
+  try {
+    await api.openFile(pathId);
+  } catch (error) {
+    notify(errorMessage(error), "error");
+  }
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => {
+    const map: Record<string, string> = {
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    };
+    return map[char] ?? char;
+  });
+}
+
+function renderAnswer(text: string): string {
+  return escapeHtml(text).replace(
+    /\[E(\d+)\]/g,
+    '<span class="citation">[E$1]</span>',
+  );
+}
+
+refreshStatus();
 </script>
 
 <template>
@@ -77,19 +152,26 @@ function ask() {
 
     <div class="banner" style="margin-bottom: 16px">
       语义检索与问答会把选中的正文片段发送给模型服务。默认只使用本机 Ollama；启用远程服务前，
-      请确认数据范围与目标地址。密钥不会写入日志。
+      请确认数据范围与目标地址。失败时自动回退到关键词搜索。
     </div>
 
     <div v-if="draft" class="card card-pad">
       <h2 class="section-title">本机模型服务</h2>
       <p class="section-hint">
         支持 Ollama 原生协议（<span class="mono">/api/embed</span>、<span class="mono">/api/chat</span>）。
-        未安装 Ollama 不影响首次扫描与基础搜索。
+        未安装 Ollama 不影响扫描与基础搜索。
       </p>
 
-      <div class="field" style="max-width: 420px">
-        <label>服务地址</label>
-        <input v-model="draft.ollamaBaseUrl" class="input" type="url" placeholder="http://127.0.0.1:11434" />
+      <div class="grid-2">
+        <div class="field">
+          <label>服务地址</label>
+          <input v-model="draft.ollamaBaseUrl" class="input" type="url" placeholder="http://127.0.0.1:11434" />
+        </div>
+        <div class="field">
+          <label>Embedding 输出维度</label>
+          <input v-model.number="draft.embeddingDims" class="input" type="number" min="1" max="8192" />
+          <span class="small muted">必须与模型实际输出一致；不一致会拒绝写入向量。</span>
+        </div>
       </div>
 
       <div class="divider" />
@@ -99,7 +181,7 @@ function ask() {
           <span>
             <strong>启用语义检索（Embedding）</strong>
             <span class="small muted" style="display: block">
-              为正文片段生成向量，与关键词结果融合排序；失败时自动回退到全文搜索。
+              为正文片段生成向量，与关键词结果用 RRF 融合；失败时回退全文搜索。
             </span>
           </span>
           <button
@@ -117,7 +199,7 @@ function ask() {
           <span>
             <strong>启用问答（Chat）</strong>
             <span class="small muted" style="display: block">
-              使用检索到的证据回答问题，引用可回指到具体文件与片段。
+              只依据检索到的证据回答，引用可回指到具体文件与片段。
             </span>
           </span>
           <button
@@ -140,20 +222,39 @@ function ask() {
           <AppIcon name="refresh" :size="14" />
           {{ testing ? "正在检测" : "测试连接" }}
         </button>
+        <button class="btn" :disabled="building || !draft.embeddingEnabled" @click="buildEmbeddings">
+          {{ building ? "正在建立向量索引…" : "建立向量索引" }}
+        </button>
       </div>
 
-      <div v-if="status" class="banner" :class="status.reachable ? 'ok' : 'warn'" style="margin-top: 14px">
-        {{ status.detail }}
-        <span v-if="status.models.length" class="mono">
-          （{{ status.models.slice(0, 6).join(", ") }}{{ status.models.length > 6 ? "…" : "" }}）
-        </span>
+      <div v-if="testResult" class="banner" :class="testResult.reachable ? 'ok' : 'warn'" style="margin-top: 14px">
+        <div>{{ testResult.detail }}</div>
+        <div class="small">
+          Embedding：{{ testResult.embeddingOk ? "可用" : "未验证" }}
+          <span v-if="testResult.embeddingDims">
+            （检测维度 {{ testResult.embeddingDims }} / 配置 {{ testResult.declaredDims }}）
+          </span>
+          · Chat：{{ testResult.chatOk ? "可用" : "未验证" }}
+        </div>
+      </div>
+
+      <div v-if="embedReport" class="banner" style="margin-top: 12px">
+        向量索引：已写入 {{ embedReport.embedded }} 个片段，剩余 {{ embedReport.remaining }}
+        <span v-if="embedReport.cancelled">（已取消）</span>
+        · {{ embedReport.tookMs }} ms
+      </div>
+
+      <div v-if="coverage" class="small muted" style="margin-top: 12px">
+        语义覆盖：{{ coverage.vectors.toLocaleString("zh-CN") }} / {{ coverage.chunks.toLocaleString("zh-CN") }}
+        个片段<span v-if="coverage.complete">（完整）</span>
+        <span v-else>（部分：全文搜索仍覆盖全部来源）</span>
       </div>
     </div>
 
     <div class="card card-pad">
       <h2 class="section-title">问答</h2>
       <p class="section-hint">
-        问答只使用当前可见来源中检索到的证据，并在回答中标注 E1/E2 之类编号；没有证据时会直接说明未找到。
+        回答只能引用本次发送过的证据（E1、E2…），由应用映射回文件；没有证据时会直接说明未找到。
       </p>
       <div class="row">
         <input
@@ -164,11 +265,54 @@ function ask() {
           :disabled="!draft?.chatEnabled"
           @keydown.enter="ask"
         />
-        <button class="btn primary" :disabled="!draft?.chatEnabled" @click="ask">提问</button>
+        <button class="btn primary" :disabled="!draft?.chatEnabled || asking" @click="ask">
+          {{ asking ? "检索并回答…" : "提问" }}
+        </button>
       </div>
+
       <p v-if="!draft?.chatEnabled" class="small muted" style="margin-top: 10px">
         问答尚未启用。基础搜索不依赖模型，可以继续使用。
       </p>
+
+      <div v-if="answer" style="margin-top: 16px">
+        <div class="banner" :class="answer.uncited || answer.degraded ? 'warn' : 'ok'">
+          <div style="white-space: pre-wrap" v-html="renderAnswer(answer.text)" />
+          <div class="small" style="margin-top: 6px">
+            {{ answer.provider }} · {{ answer.tookMs }} ms ·
+            {{ answer.evidence.length }} 条证据
+          </div>
+          <div v-if="answer.uncited" class="small">
+            回答没有标注任何有效引用，请以证据原文为准。
+          </div>
+          <div v-if="answer.invalidCitations.length" class="small">
+            忽略了不存在的引用：{{ answer.invalidCitations.join("、") }}
+          </div>
+        </div>
+
+        <table class="table" style="margin-top: 12px">
+          <thead>
+            <tr>
+              <th style="width: 6%">编号</th>
+              <th style="width: 30%">文件</th>
+              <th>片段</th>
+              <th style="width: 12%"></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="item in answer.evidence" :key="item.id">
+              <td class="mono">{{ item.id }}</td>
+              <td>
+                <div style="font-weight: 600">{{ item.name }}</div>
+                <div class="small muted mono">{{ item.displayPath }}</div>
+              </td>
+              <td class="small">{{ item.snippet }}</td>
+              <td>
+                <button class="btn small" @click="openEvidence(item.pathId)">打开</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <div class="card card-pad">
@@ -206,3 +350,15 @@ function ask() {
     </div>
   </div>
 </template>
+
+<style scoped>
+:deep(.citation) {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-family: var(--mono);
+  font-size: 0.85em;
+}
+</style>

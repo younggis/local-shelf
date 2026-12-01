@@ -13,13 +13,14 @@ use search_core::discover::RuleReport;
 use search_core::error::{CoreError, Result};
 use search_core::ingest::Extractor;
 use search_core::model::{
-    IndexStatus, ScanRequest, ScanStatus, ScanTrigger, SearchPage, SearchRequest, Settings, Source,
-    SourceKind,
+    IndexStatus, ScanRequest, ScanStatus, ScanTrigger, SearchMode, SearchPage, SearchRequest,
+    Settings, Source, SourceKind,
 };
 use search_core::platform::KnownFolderInfo;
-use search_core::{scan, search};
+use search_core::{embed, rag, scan, search};
 
 use crate::maintenance;
+use crate::model_runtime;
 use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
@@ -101,8 +102,10 @@ pub fn search_documents(
     state: State<'_, Arc<AppState>>,
     request: SearchRequest,
 ) -> Result<SearchPage> {
+    let settings = state.settings();
+    let embedder = model_runtime::build_embedder(&settings);
     let conn = state.db.writer()?;
-    search::search(&conn, &request)
+    search::search_with_embedder(&conn, &request, embedder.as_deref())
 }
 
 #[tauri::command]
@@ -344,12 +347,15 @@ pub struct ModelStatus {
     pub reachable: bool,
     pub detail: String,
     pub models: Vec<String>,
+    pub coverage: Option<embed::SemanticCoverage>,
 }
 
 #[tauri::command]
 pub fn get_model_status(state: State<'_, Arc<AppState>>) -> Result<ModelStatus> {
     let settings = state.settings();
     let client = model_client::provider::OllamaClient::new(settings.ollama_base_url.clone());
+    let embedder = model_runtime::build_embedder(&settings);
+    let coverage = embed::coverage(&state.db, embedder.as_deref()).ok();
     match client.health() {
         Ok(models) => Ok(ModelStatus {
             embedding_enabled: settings.embedding_enabled,
@@ -358,6 +364,7 @@ pub fn get_model_status(state: State<'_, Arc<AppState>>) -> Result<ModelStatus> 
             reachable: true,
             detail: format!("已连接，可用模型 {}", models.len()),
             models,
+            coverage,
         }),
         Err(error) => Ok(ModelStatus {
             embedding_enabled: settings.embedding_enabled,
@@ -366,8 +373,125 @@ pub fn get_model_status(state: State<'_, Arc<AppState>>) -> Result<ModelStatus> 
             reachable: false,
             detail: format!("未连接：{}", error.message()),
             models: Vec::new(),
+            coverage,
         }),
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskRequest {
+    pub question: String,
+    #[serde(default)]
+    pub source_ids: Vec<i64>,
+}
+
+#[tauri::command]
+pub fn ask(state: State<'_, Arc<AppState>>, request: AskRequest) -> Result<rag::Answer> {
+    let question = request.question.trim().to_string();
+    if question.is_empty() {
+        return Err(CoreError::invalid("请输入问题"));
+    }
+    let settings = state.settings();
+    let Some(chat) = model_runtime::build_chat(&settings) else {
+        return Err(CoreError::invalid(
+            "问答未启用：请先在「模型与问答」中开启并保存",
+        ));
+    };
+    let embedder = model_runtime::build_embedder(&settings);
+    let conn = state.db.writer()?;
+    let retrieval = SearchRequest {
+        q: question,
+        source_ids: request.source_ids,
+        mode: Some(SearchMode::Ask),
+        ..Default::default()
+    };
+    rag::answer(&conn, &retrieval, chat.as_ref(), embedder.as_deref())
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelTestResult {
+    pub reachable: bool,
+    pub detail: String,
+    pub models: Vec<String>,
+    pub embedding_ok: bool,
+    pub embedding_dims: Option<usize>,
+    pub declared_dims: usize,
+    pub chat_ok: bool,
+}
+
+#[tauri::command]
+pub fn test_model(state: State<'_, Arc<AppState>>) -> Result<ModelTestResult> {
+    let settings = state.settings();
+    let client = model_client::provider::OllamaClient::new(settings.ollama_base_url.clone());
+    let models = client.health()?;
+
+    let mut embedding_ok = false;
+    let mut embedding_dims = None;
+    if let Some(embedder) = model_runtime::build_embedder(&settings) {
+        match embedder.embed(&["连通性测试".to_string()]) {
+            Ok(vectors) => {
+                embedding_dims = vectors.first().map(|vector| vector.len());
+                embedding_ok = embedding_dims == Some(settings.embedding_dims());
+            }
+            Err(error) => {
+                return Ok(ModelTestResult {
+                    reachable: true,
+                    detail: format!("服务可达，但嵌入失败：{}", error.message()),
+                    models,
+                    embedding_ok: false,
+                    embedding_dims,
+                    declared_dims: settings.embedding_dims(),
+                    chat_ok: false,
+                })
+            }
+        }
+    }
+
+    let mut chat_ok = false;
+    if let Some(chat) = model_runtime::build_chat(&settings) {
+        chat_ok = chat
+            .answer("你只需回答 OK。", "回答 OK")
+            .map(|text| !text.trim().is_empty())
+            .unwrap_or(false);
+    }
+
+    let detail = if embedding_ok || chat_ok {
+        "模型服务可用".to_string()
+    } else {
+        format!("已连接，检测到 {} 个模型", models.len())
+    };
+    Ok(ModelTestResult {
+        reachable: true,
+        detail,
+        models,
+        embedding_ok,
+        embedding_dims,
+        declared_dims: settings.embedding_dims(),
+        chat_ok,
+    })
+}
+
+#[tauri::command]
+pub fn build_embeddings(state: State<'_, Arc<AppState>>) -> Result<embed::EmbedReport> {
+    let settings = state.settings();
+    let Some(embedder) = model_runtime::build_embedder(&settings) else {
+        return Err(CoreError::invalid("语义检索未启用"));
+    };
+    embed::drain(
+        &state.db,
+        embedder.as_ref(),
+        std::time::Duration::from_secs(180),
+        &state.cancel,
+    )
+}
+
+#[tauri::command]
+pub fn semantic_coverage(state: State<'_, Arc<AppState>>) -> Result<embed::SemanticCoverage> {
+    let settings = state.settings();
+    let embedder = model_runtime::build_embedder(&settings);
+    embed::coverage(&state.db, embedder.as_deref())
 }
 
 #[tauri::command]

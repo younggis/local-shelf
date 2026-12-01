@@ -3,6 +3,7 @@
 mod commands;
 mod extraction;
 mod maintenance;
+mod model_runtime;
 mod paths;
 mod state;
 
@@ -145,7 +146,13 @@ fn build_state(app: &AppHandle) -> Result<Arc<AppState>, Box<dyn std::error::Err
 
     let settings = {
         let conn = db.writer()?;
-        db::settings::load(&conn)?
+        let loaded = db::settings::load(&conn)?;
+        // Persist defaults on first run so the stored configuration is explicit
+        // and can be inspected/supported without reading the binary.
+        if db::settings::get_raw(&conn, "app.settings")?.is_none() {
+            db::settings::save(&conn, &loaded)?;
+        }
+        loaded
     };
     let rules = discover::load_rules(RULES_JSON)?;
     let platform = Arc::new(platform_win::WindowsPlatform::new());
@@ -238,6 +245,10 @@ pub fn run() {
             commands::refresh_rules,
             commands::set_autostart,
             commands::get_model_status,
+            commands::test_model,
+            commands::ask,
+            commands::build_embeddings,
+            commands::semantic_coverage,
             commands::show_main_window,
         ]);
 

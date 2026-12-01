@@ -11,15 +11,23 @@ use std::collections::HashMap;
 use base64::Engine;
 use rusqlite::{params, Connection, OptionalExtension};
 
+use crate::db::vectors;
 use crate::error::{CoreError, Result};
 use crate::model::{
     HitSource, MatchKind, SearchHit, SearchMode, SearchNotice, SearchPage, SearchRequest,
 };
+use crate::providers::{cosine_similarity, normalize, rrf, validate_vector, Embedder, RRF_K};
 use crate::text::{self, QueryPlan};
 
 const NAME_CANDIDATE_LIMIT: i64 = 800;
 const BODY_CANDIDATE_LIMIT: i64 = 1200;
 const MAX_PAGE: u32 = 100;
+/// Minimum cosine similarity for a semantic candidate to enter the fused list.
+///
+/// Without a floor, every chunk would be "related" to every query and RAG would
+/// treat noise as evidence. Real embedding models place unrelated Chinese text
+/// well below this value; keyword results are never filtered by it.
+const MIN_SEMANTIC_SIMILARITY: f32 = 0.35;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Cursor {
@@ -484,6 +492,18 @@ pub fn search(conn: &Connection, request: &SearchRequest) -> Result<SearchPage> 
             .then_with(|| left.path_id.cmp(&right.path_id))
     });
 
+    finish_page(hits, request, limit, notices, started, scanned_rows)
+}
+
+/// Apply the cursor, truncate to the page size and build the response.
+fn finish_page(
+    mut hits: Vec<SearchHit>,
+    request: &SearchRequest,
+    limit: u32,
+    notices: Vec<SearchNotice>,
+    started: std::time::Instant,
+    scanned_rows: i64,
+) -> Result<SearchPage> {
     let total_hits = hits.len() as i64;
     let cursor = match &request.cursor {
         Some(value) if !value.is_empty() => Some(Cursor::decode(value)?),
@@ -523,6 +543,225 @@ pub fn search(conn: &Connection, request: &SearchRequest) -> Result<SearchPage> 
         scanned_rows,
         total_hits,
     })
+}
+
+/// Hybrid retrieval: keyword candidates fused with semantic candidates using
+/// reciprocal-rank fusion (k = 60). Falls back to keyword-only results and a
+/// notice whenever the semantic side is unavailable.
+pub fn search_with_embedder(
+    conn: &Connection,
+    request: &SearchRequest,
+    embedder: Option<&dyn Embedder>,
+) -> Result<SearchPage> {
+    let mode = request.mode.unwrap_or(SearchMode::Keyword);
+    if !matches!(mode, SearchMode::Hybrid | SearchMode::Ask) {
+        return search(conn, request);
+    }
+    let Some(embedder) = embedder else {
+        let mut page = search(conn, request)?;
+        page.notices.push(SearchNotice::SemanticUnavailable);
+        return Ok(page);
+    };
+
+    let started = std::time::Instant::now();
+    let limit = request.limit().min(MAX_PAGE);
+
+    let mut keyword_request = request.clone();
+    keyword_request.mode = Some(SearchMode::Keyword);
+    keyword_request.limit = Some(100);
+    keyword_request.cursor = None;
+    let mut keyword_page = search(conn, &keyword_request)?;
+
+    let semantic = match semantic_candidates(conn, embedder, request) {
+        Ok(list) => list,
+        Err(error) => {
+            tracing::warn!(%error, "semantic retrieval failed; using keyword results");
+            let mut page = search(conn, request)?;
+            page.notices.push(SearchNotice::SemanticUnavailable);
+            return Ok(page);
+        }
+    };
+
+    if semantic.is_empty() {
+        let profile = embedder.profile();
+        let has_vectors = match vectors::find_profile(conn, &profile)? {
+            Some(id) => vectors::count(conn, id)? > 0,
+            None => false,
+        };
+        if !has_vectors {
+            keyword_page.notices.push(SearchNotice::SemanticUnavailable);
+        }
+        return finish_page(
+            keyword_page.hits,
+            request,
+            limit,
+            keyword_page.notices,
+            started,
+            keyword_page.scanned_rows,
+        );
+    }
+
+    let mut notices = keyword_page.notices;
+    notices.retain(|notice| *notice != SearchNotice::SemanticUnavailable);
+
+    // Start from keyword hits, then add semantic-only paths.
+    let mut fused: HashMap<i64, SearchHit> = HashMap::new();
+    let mut scores: HashMap<i64, f32> = HashMap::new();
+    for (rank, hit) in keyword_page.hits.iter().enumerate() {
+        scores.insert(hit.path_id, rrf(rank, RRF_K));
+        fused.insert(hit.path_id, hit.clone());
+    }
+
+    let semantic_only: Vec<i64> = semantic
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| !fused.contains_key(&candidate.path_id))
+        .map(|(_, candidate)| candidate.path_id)
+        .collect();
+    if !semantic_only.is_empty() {
+        let rows = load_rows(conn, &semantic_only, request)?;
+        let source_map = sources_for(conn, &semantic_only)?;
+        for candidate in &semantic {
+            let Some(row) = rows.get(&candidate.path_id) else {
+                continue;
+            };
+            fused.entry(candidate.path_id).or_insert_with(|| SearchHit {
+                path_id: candidate.path_id,
+                name: row.name.clone(),
+                display_path: row.display_path.clone(),
+                parent_path: row.parent_key.clone(),
+                ext: row.ext.clone(),
+                size: row.size,
+                mtime_ns: row.mtime_ns,
+                sources: source_map
+                    .get(&candidate.path_id)
+                    .cloned()
+                    .unwrap_or_default(),
+                snippet: None,
+                locator: None,
+                match_kinds: Vec::new(),
+                score: 0.0,
+                index_state: row.state.clone(),
+                is_cloud_placeholder: row.is_cloud_placeholder,
+            });
+        }
+    }
+
+    for (rank, candidate) in semantic.iter().enumerate() {
+        let entry = scores.entry(candidate.path_id).or_insert(0.0);
+        *entry += rrf(rank, RRF_K);
+        if let Some(hit) = fused.get_mut(&candidate.path_id) {
+            if hit.snippet.is_none() {
+                hit.snippet = Some(text::make_snippet(
+                    &candidate.text,
+                    std::slice::from_ref(&request.q),
+                    160,
+                ));
+                hit.locator = candidate.locator.clone();
+            }
+            if !hit.match_kinds.contains(&MatchKind::Body) {
+                hit.match_kinds.push(MatchKind::Body);
+            }
+        }
+    }
+
+    let normalized = text::normalize(&request.q).trim().to_string();
+    let mut hits: Vec<SearchHit> = fused
+        .into_values()
+        .map(|mut hit| {
+            let mut score = scores.get(&hit.path_id).copied().unwrap_or(0.0);
+            if !normalized.is_empty() && hit.name.to_lowercase() == normalized {
+                // Explicit file names and identifiers keep winning.
+                score += 0.05;
+            }
+            hit.score = score as f64 * 1000.0;
+            hit
+        })
+        .collect();
+
+    hits.sort_by(|left, right| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| right.mtime_ns.cmp(&left.mtime_ns))
+            .then_with(|| left.path_id.cmp(&right.path_id))
+    });
+
+    let scanned_rows = keyword_page.scanned_rows + semantic.len() as i64;
+    finish_page(hits, request, limit, notices, started, scanned_rows)
+}
+
+struct SemanticCandidate {
+    path_id: i64,
+    similarity: f32,
+    text: String,
+    locator: Option<serde_json::Value>,
+}
+
+fn semantic_candidates(
+    conn: &Connection,
+    embedder: &dyn Embedder,
+    request: &SearchRequest,
+) -> Result<Vec<SemanticCandidate>> {
+    let profile = embedder.profile();
+    let Some(profile_id) = vectors::find_profile(conn, &profile)? else {
+        return Ok(Vec::new());
+    };
+    let stored = vectors::load_for_scan(conn, profile_id)?;
+    if stored.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut query_vectors = embedder.embed(std::slice::from_ref(&request.q))?;
+    if query_vectors.len() != 1 {
+        return Err(CoreError::unavailable("嵌入服务返回的向量数量不正确"));
+    }
+    let mut query = query_vectors.remove(0);
+    validate_vector(&query, profile.dims)?;
+    if profile.normalize {
+        normalize(&mut query);
+    }
+
+    let mut scored: Vec<(f32, i64)> = stored
+        .iter()
+        .filter(|(_, vector)| vector.len() == profile.dims)
+        .map(|(chunk_id, vector)| (cosine_similarity(&query, vector), *chunk_id))
+        .filter(|(similarity, _)| *similarity >= MIN_SEMANTIC_SIMILARITY)
+        .collect();
+    scored.sort_by(|left, right| right.0.total_cmp(&left.0));
+    scored.truncate(80);
+
+    let chunk_ids: Vec<i64> = scored.iter().map(|(_, chunk_id)| *chunk_id).collect();
+    let mapping = vectors::chunk_paths(conn, &chunk_ids, &request.source_ids)?;
+    let texts = vectors::chunk_texts(conn, &chunk_ids)?;
+
+    let score_by_chunk: HashMap<i64, f32> = scored.iter().map(|(s, c)| (*c, *s)).collect();
+    let mut best: HashMap<i64, (f32, i64)> = HashMap::new();
+    for (chunk_id, _content_id, path_id) in &mapping {
+        let Some(score) = score_by_chunk.get(chunk_id) else {
+            continue;
+        };
+        let entry = best.entry(*path_id).or_insert((*score, *chunk_id));
+        if *score > entry.0 {
+            *entry = (*score, *chunk_id);
+        }
+    }
+
+    let mut out: Vec<SemanticCandidate> = best
+        .into_iter()
+        .map(|(path_id, (similarity, chunk_id))| {
+            let (text, locator) = texts.get(&chunk_id).cloned().unwrap_or_default();
+            SemanticCandidate {
+                path_id,
+                similarity,
+                text,
+                locator,
+            }
+        })
+        .collect();
+    out.sort_by(|left, right| right.similarity.total_cmp(&left.similarity));
+    out.truncate(80);
+    Ok(out)
 }
 
 /// Resolve a hit to an existing, still-visible file before opening it.

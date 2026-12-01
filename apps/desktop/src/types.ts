@@ -147,6 +147,7 @@ export interface Settings {
   ollamaBaseUrl: string;
   embeddingModel: string;
   chatModel: string;
+  embeddingDims: number;
   maxFileBytes: number;
 }
 
@@ -195,6 +196,14 @@ export interface Bootstrap {
   paths: Record<string, string | null>;
 }
 
+export interface SemanticCoverage {
+  profile: string | null;
+  vectors: number;
+  chunks: number;
+  chunkLimit: number;
+  complete: boolean;
+}
+
 export interface ModelStatus {
   embeddingEnabled: boolean;
   chatEnabled: boolean;
@@ -202,6 +211,47 @@ export interface ModelStatus {
   reachable: boolean;
   detail: string;
   models: string[];
+  coverage: SemanticCoverage | null;
+}
+
+export interface ModelTestResult {
+  reachable: boolean;
+  detail: string;
+  models: string[];
+  embeddingOk: boolean;
+  embeddingDims: number | null;
+  declaredDims: number;
+  chatOk: boolean;
+}
+
+export interface Evidence {
+  id: string;
+  pathId: number;
+  name: string;
+  displayPath: string;
+  snippet: string;
+  locator: Record<string, unknown> | null;
+  sources: string[];
+}
+
+export interface Answer {
+  text: string;
+  evidence: Evidence[];
+  degraded: boolean;
+  uncited: boolean;
+  invalidCitations: string[];
+  tookMs: number;
+  provider: string;
+}
+
+export interface EmbedReport {
+  profileId: number;
+  profile: string;
+  embedded: number;
+  failed: number;
+  remaining: number;
+  cancelled: boolean;
+  tookMs: number;
 }
 
 export interface CoreErrorPayload {

@@ -1,88 +1,20 @@
 //! Model providers.
 //!
-//! Two protocols are implemented separately because they differ in both shape
-//! and failure modes: Ollama's native API and the OpenAI-compatible API. Both are
+//! Two protocols are implemented separately because they differ in both shape and
+//! failure modes: Ollama's native API and the OpenAI-compatible API. Both are
 //! opt-in; a machine without either keeps full keyword search. A deterministic
-//! mock provider is always available for tests.
+//! mock provider is always available for tests and for the "no model" path.
 
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use search_core::error::{CoreError, Result};
+use search_core::providers::{
+    cosine_similarity, validate_vector, ChatProvider, Embedder, EmbeddingProfile,
+};
 
-/// One embedding profile identity. Vectors from different identities must never
-/// be compared.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EmbeddingProfile {
-    pub provider: String,
-    pub model: String,
-    pub revision: String,
-    pub dims: usize,
-    pub normalize: bool,
-}
-
-impl EmbeddingProfile {
-    pub fn new(provider: &str, model: &str, dims: usize) -> Self {
-        Self {
-            provider: provider.to_string(),
-            model: model.to_string(),
-            revision: String::new(),
-            dims,
-            normalize: true,
-        }
-    }
-}
-
-/// Validate a provider vector before it is stored.
-pub fn validate_vector(values: &[f32], profile: &EmbeddingProfile) -> Result<()> {
-    if values.len() != profile.dims {
-        return Err(CoreError::invalid(format!(
-            "embedding dimension mismatch: got {}, expected {}",
-            values.len(),
-            profile.dims
-        )));
-    }
-    if values.iter().any(|value| !value.is_finite()) {
-        return Err(CoreError::invalid("embedding contains non-finite values"));
-    }
-    let norm: f32 = values.iter().map(|value| value * value).sum::<f32>().sqrt();
-    if norm <= f32::EPSILON {
-        return Err(CoreError::invalid("embedding has zero norm"));
-    }
-    Ok(())
-}
-
-pub fn cosine_similarity(left: &[f32], right: &[f32]) -> f32 {
-    let dot: f32 = left.iter().zip(right).map(|(a, b)| a * b).sum();
-    let left_norm: f32 = left.iter().map(|value| value * value).sum::<f32>().sqrt();
-    let right_norm: f32 = right.iter().map(|value| value * value).sum::<f32>().sqrt();
-    if left_norm <= f32::EPSILON || right_norm <= f32::EPSILON {
-        return 0.0;
-    }
-    dot / (left_norm * right_norm)
-}
-
-fn http_client(timeout: Duration) -> Result<reqwest::blocking::Client> {
-    reqwest::blocking::Client::builder()
-        .timeout(timeout)
-        .user_agent("localsearch/0.1")
-        .build()
-        .map_err(|error| {
-            CoreError::unavailable("cannot build the HTTP client").with_detail(error.to_string())
-        })
-}
-
-fn map_reqwest(error: reqwest::Error) -> CoreError {
-    if error.is_timeout() {
-        CoreError::timeout("模型请求超时")
-    } else if error.is_connect() {
-        CoreError::unavailable("无法连接模型服务")
-    } else {
-        CoreError::unavailable("模型请求失败").with_detail(error.to_string())
-    }
-}
+pub use search_core::providers::{encode_vector, norm, normalize, vector_bytes};
 
 /// Ollama native API client.
 pub struct OllamaClient {
@@ -118,6 +50,26 @@ struct OllamaChatResponse {
 struct OllamaMessage {
     #[serde(default)]
     content: String,
+}
+
+fn http_client(timeout: Duration) -> Result<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .timeout(timeout)
+        .user_agent("localsearch/0.1")
+        .build()
+        .map_err(|error| {
+            CoreError::unavailable("cannot build the HTTP client").with_detail(error.to_string())
+        })
+}
+
+fn map_reqwest(error: reqwest::Error) -> CoreError {
+    if error.is_timeout() {
+        CoreError::timeout("模型请求超时")
+    } else if error.is_connect() {
+        CoreError::unavailable("无法连接模型服务")
+    } else {
+        CoreError::unavailable("模型请求失败").with_detail(error.to_string())
+    }
 }
 
 impl OllamaClient {
@@ -202,6 +154,62 @@ impl OllamaClient {
     }
 }
 
+/// Ollama embedding provider bound to one model profile.
+pub struct OllamaEmbedder {
+    client: OllamaClient,
+    model: String,
+    dims: usize,
+}
+
+impl OllamaEmbedder {
+    pub fn new(base_url: impl Into<String>, model: impl Into<String>, dims: usize) -> Self {
+        Self {
+            client: OllamaClient::new(base_url),
+            model: model.into(),
+            dims,
+        }
+    }
+}
+
+impl Embedder for OllamaEmbedder {
+    fn profile(&self) -> EmbeddingProfile {
+        EmbeddingProfile::new("ollama", &self.model, self.dims)
+    }
+
+    fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        let vectors = self.client.embed(&self.model, texts)?;
+        for vector in &vectors {
+            validate_vector(vector, self.dims)?;
+        }
+        Ok(vectors)
+    }
+}
+
+/// Ollama chat provider.
+pub struct OllamaChat {
+    client: OllamaClient,
+    model: String,
+}
+
+impl OllamaChat {
+    pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            client: OllamaClient::new(base_url),
+            model: model.into(),
+        }
+    }
+}
+
+impl ChatProvider for OllamaChat {
+    fn label(&self) -> String {
+        format!("ollama/{}", self.model)
+    }
+
+    fn answer(&self, system: &str, user: &str) -> Result<String> {
+        self.client.chat(&self.model, system, user)
+    }
+}
+
 /// OpenAI-compatible client (also works for local gateways).
 pub struct OpenAiClient {
     base_url: String,
@@ -221,6 +229,24 @@ struct OpenAiEmbedding {
     embedding: Vec<f32>,
 }
 
+#[derive(Debug, Deserialize)]
+struct OpenAiChatResponse {
+    #[serde(default)]
+    choices: Vec<OpenAiChoice>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiChoice {
+    #[serde(default)]
+    message: Option<OpenAiMessage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiMessage {
+    #[serde(default)]
+    content: String,
+}
+
 impl OpenAiClient {
     pub fn new(base_url: impl Into<String>, api_key: Option<String>) -> Self {
         Self {
@@ -230,26 +256,19 @@ impl OpenAiClient {
         }
     }
 
-    fn request(&self, path: &str) -> reqwest::blocking::RequestBuilder {
-        let client = match http_client(self.timeout) {
-            Ok(client) => client,
-            Err(error) => {
-                // A client build failure surfaces on send as a connection error.
-                tracing::warn!(%error, "http client build failed");
-                reqwest::blocking::Client::new()
-            }
-        };
+    fn request(&self, path: &str) -> Result<reqwest::blocking::RequestBuilder> {
+        let client = http_client(self.timeout)?;
         let url = format!("{}{}", self.base_url, path);
         let builder = client.post(url);
-        match &self.api_key {
+        Ok(match &self.api_key {
             Some(key) => builder.bearer_auth(key),
             None => builder,
-        }
+        })
     }
 
     pub fn embed(&self, model: &str, inputs: &[String]) -> Result<Vec<Vec<f32>>> {
         let response = self
-            .request("/v1/embeddings")
+            .request("/v1/embeddings")?
             .json(&serde_json::json!({ "model": model, "input": inputs }))
             .send()
             .map_err(map_reqwest)?;
@@ -261,6 +280,46 @@ impl OpenAiClient {
             CoreError::unavailable("无法解析嵌入响应").with_detail(error.to_string())
         })?;
         Ok(parsed.data.into_iter().map(|item| item.embedding).collect())
+    }
+
+    pub fn chat(&self, model: &str, system: &str, user: &str) -> Result<String> {
+        let response = self
+            .request("/v1/chat/completions")?
+            .json(&serde_json::json!({
+                "model": model,
+                "messages": [
+                    { "role": "system", "content": system },
+                    { "role": "user", "content": user },
+                ],
+            }))
+            .send()
+            .map_err(map_reqwest)?;
+        if !response.status().is_success() {
+            return Err(CoreError::unavailable("OpenAI 兼容对话服务返回错误")
+                .with_detail(format!("status {}", response.status())));
+        }
+        let parsed: OpenAiChatResponse = response.json().map_err(|error| {
+            CoreError::unavailable("无法解析对话响应").with_detail(error.to_string())
+        })?;
+        parsed
+            .choices
+            .into_iter()
+            .next()
+            .and_then(|choice| choice.message)
+            .map(|message| message.content)
+            .filter(|content| !content.trim().is_empty())
+            .ok_or_else(|| CoreError::unavailable("模型没有返回内容"))
+    }
+}
+
+impl Embedder for OpenAiClient {
+    fn profile(&self) -> EmbeddingProfile {
+        EmbeddingProfile::new("openai", "text-embedding-3-small", 1536)
+    }
+
+    fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        let model = self.profile().model;
+        self.embed(&model, texts)
     }
 }
 
@@ -277,18 +336,22 @@ fn truncate(value: &str, limit: usize) -> String {
 ///
 /// It never performs I/O and never returns data that looks like a real answer,
 /// so a missing model cannot masquerade as a working one.
-pub struct MockProvider {
+pub struct MockEmbedder {
     pub dims: usize,
 }
 
-impl Default for MockProvider {
+impl Default for MockEmbedder {
     fn default() -> Self {
         Self { dims: 32 }
     }
 }
 
-impl MockProvider {
-    pub fn embed(&self, input: &str) -> Vec<f32> {
+impl MockEmbedder {
+    pub fn new(dims: usize) -> Self {
+        Self { dims }
+    }
+
+    pub fn embed_one(&self, input: &str) -> Vec<f32> {
         let mut vector = vec![0.0f32; self.dims];
         for (index, ch) in input.chars().enumerate() {
             let slot = (ch as u32 as usize + index) % self.dims;
@@ -304,17 +367,52 @@ impl MockProvider {
         }
         vector
     }
+}
 
-    pub fn answer(&self, question: &str, evidence: &[String]) -> String {
-        if evidence.is_empty() {
-            return "未找到可引用的证据。".to_string();
-        }
-        format!(
-            "根据 E1：{}（问题：{}；本回答由测试 Provider 生成）",
-            truncate(&evidence[0], 80),
-            truncate(question, 40)
-        )
+impl Embedder for MockEmbedder {
+    fn profile(&self) -> EmbeddingProfile {
+        EmbeddingProfile::new("mock", "hash", self.dims)
     }
+
+    fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        Ok(texts.iter().map(|text| self.embed_one(text)).collect())
+    }
+}
+
+/// Deterministic chat provider: cites E1 when the prompt carries evidence.
+#[derive(Default)]
+pub struct MockChat {
+    pub reply: Option<String>,
+}
+
+impl MockChat {
+    pub fn with_reply(reply: impl Into<String>) -> Self {
+        Self {
+            reply: Some(reply.into()),
+        }
+    }
+}
+
+impl ChatProvider for MockChat {
+    fn label(&self) -> String {
+        "mock".to_string()
+    }
+
+    fn answer(&self, _system: &str, user: &str) -> Result<String> {
+        if let Some(reply) = &self.reply {
+            return Ok(reply.clone());
+        }
+        if user.contains("[E1]") {
+            Ok("根据 E1 的证据，这是测试 Provider 生成的回答。[E1]".to_string())
+        } else {
+            Ok("未找到可引用的证据。".to_string())
+        }
+    }
+}
+
+/// Similarity helper kept for callers that only need the number.
+pub fn similarity(left: &[f32], right: &[f32]) -> f32 {
+    cosine_similarity(left, right)
 }
 
 #[cfg(test)]
@@ -323,42 +421,57 @@ mod tests {
 
     #[test]
     fn rejects_dimension_mismatch() {
-        let profile = EmbeddingProfile::new("mock", "test", 4);
-        assert!(validate_vector(&[1.0, 0.0, 0.0, 0.0], &profile).is_ok());
-        assert!(validate_vector(&[1.0, 0.0], &profile).is_err());
+        assert!(validate_vector(&[1.0, 0.0, 0.0, 0.0], 4).is_ok());
+        assert!(validate_vector(&[1.0, 0.0], 4).is_err());
     }
 
     #[test]
     fn rejects_non_finite_and_zero_vectors() {
-        let profile = EmbeddingProfile::new("mock", "test", 2);
-        assert!(validate_vector(&[f32::NAN, 1.0], &profile).is_err());
-        assert!(validate_vector(&[0.0, 0.0], &profile).is_err());
+        assert!(validate_vector(&[f32::NAN, 1.0], 2).is_err());
+        assert!(validate_vector(&[0.0, 0.0], 2).is_err());
     }
 
     #[test]
     fn mock_embeddings_are_deterministic_and_normalized() {
-        let provider = MockProvider::default();
-        let left = provider.embed("报价单");
-        let right = provider.embed("报价单");
+        let provider = MockEmbedder::default();
+        let left = provider.embed_one("报价单");
+        let right = provider.embed_one("报价单");
         assert_eq!(left, right);
-        let norm: f32 = left.iter().map(|value| value * value).sum::<f32>().sqrt();
-        assert!((norm - 1.0).abs() < 1e-5);
+        assert!((norm(&left) - 1.0).abs() < 1e-5);
         assert!(left.iter().all(|value| value.is_finite()));
     }
 
     #[test]
     fn cosine_similarity_is_bounded() {
-        let provider = MockProvider::default();
-        let a = provider.embed("报价单");
-        let b = provider.embed("报价");
-        let similarity = cosine_similarity(&a, &b);
-        assert!((-1.0..=1.0).contains(&similarity));
-        assert!((cosine_similarity(&a, &a) - 1.0).abs() < 1e-5);
+        let provider = MockEmbedder::default();
+        let a = provider.embed_one("报价单");
+        let b = provider.embed_one("报价");
+        let value = similarity(&a, &b);
+        assert!((-1.0..=1.0).contains(&value));
+        assert!((similarity(&a, &a) - 1.0).abs() < 1e-5);
     }
 
     #[test]
-    fn mock_answer_without_evidence_says_so() {
-        let provider = MockProvider::default();
-        assert!(provider.answer("问题", &[]).contains("未找到"));
+    fn mock_chat_cites_evidence_only_when_present() {
+        let chat = MockChat::default();
+        let with_evidence = chat
+            .answer("system", "[E1] 文件：报价单.docx")
+            .expect("answer");
+        assert!(with_evidence.contains("[E1]"));
+        let without = chat.answer("system", "问题：无关").expect("answer");
+        assert!(without.contains("未找到"));
+    }
+
+    #[test]
+    fn mock_embedder_declares_its_profile() {
+        let embedder = MockEmbedder::new(16);
+        let profile = embedder.profile();
+        assert_eq!(profile.dims, 16);
+        assert_eq!(profile.provider, "mock");
+        assert_eq!(provider_label(&embedder), "mock/hash@16d");
+    }
+
+    fn provider_label(embedder: &dyn Embedder) -> String {
+        embedder.label()
     }
 }

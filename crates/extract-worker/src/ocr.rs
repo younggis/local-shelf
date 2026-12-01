@@ -30,6 +30,8 @@ const REC_MAX_WIDTH: u32 = 1600;
 const MIN_BOX_SIDE: f32 = 5.0;
 const MIN_BOX_AREA: u32 = 12;
 const CHUNK_CHARS: usize = 800;
+/// Images whose short side is below this are treated as icons/avatars.
+const MIN_OCR_SIDE: u32 = 48;
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -274,6 +276,21 @@ impl OcrEngine {
             );
             outcome.error_code = Some("ocr_unavailable".into());
             return outcome;
+        }
+        // Header-only dimension check: avatars, icons and tiny thumbnails are
+        // noise for OCR and would otherwise dominate a full-disk first index.
+        match image::image_dimensions(path) {
+            Ok((width, height)) if width.min(height) < MIN_OCR_SIDE => {
+                let mut outcome = ExtractOutcome::ok("image", Vec::new());
+                outcome.detail = Some(format!(
+                    "图片过小（{width}x{height}），跳过 OCR，仅索引文件名"
+                ));
+                return outcome;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                return ExtractOutcome::failed("image", "corrupt_image", error.to_string());
+            }
         }
         let image = match image::open(path) {
             Ok(image) => image.to_rgb8(),

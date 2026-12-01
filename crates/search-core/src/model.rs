@@ -531,7 +531,14 @@ pub struct Settings {
     pub ollama_base_url: String,
     pub embedding_model: String,
     pub chat_model: String,
+    /// Declared output dimension of the embedding model; must match the provider.
+    #[serde(default = "default_embedding_dims")]
+    pub embedding_dims: u32,
     pub max_file_bytes: i64,
+}
+
+fn default_embedding_dims() -> u32 {
+    1024
 }
 
 impl Default for Settings {
@@ -549,8 +556,15 @@ impl Default for Settings {
             ollama_base_url: "http://127.0.0.1:11434".to_string(),
             embedding_model: "bge-m3".to_string(),
             chat_model: "qwen2.5:7b".to_string(),
+            embedding_dims: default_embedding_dims(),
             max_file_bytes: 256 * 1024 * 1024,
         }
+    }
+}
+
+impl Settings {
+    pub fn embedding_dims(&self) -> usize {
+        self.embedding_dims.max(1) as usize
     }
 }
 

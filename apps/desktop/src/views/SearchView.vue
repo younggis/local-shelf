@@ -35,6 +35,7 @@ const selected = ref(-1);
 const selectedSources = ref<number[]>([]);
 const formatGroup = ref("全部");
 const dateRange = ref("全部时间");
+const searchMode = ref<"keyword" | "hybrid">("keyword");
 const inputRef = ref<HTMLInputElement | null>(null);
 
 const enabledSources = computed(() =>
@@ -67,6 +68,7 @@ function buildRequest(nextCursor: string | null): SearchRequest {
     sourceIds: selectedSources.value,
     formats: FORMAT_GROUPS[formatGroup.value] ?? [],
     modifiedAfter: modifiedAfter(),
+    mode: searchMode.value,
     cursor: nextCursor,
     limit: 30,
   };
@@ -109,7 +111,7 @@ watch(query, () => {
 });
 
 watch(
-  [formatGroup, dateRange, selectedSources],
+  [formatGroup, dateRange, selectedSources, searchMode],
   () => {
     if (searched.value || query.value.trim()) void runSearch(true);
   },
@@ -283,6 +285,23 @@ onMounted(() => {
       <select v-model="dateRange" class="input" style="padding: 4px 8px; font-size: 12px">
         <option v-for="(_, label) in DATE_RANGES" :key="label" :value="label">{{ label }}</option>
       </select>
+      <span style="width: 10px" />
+      <span class="muted small">模式</span>
+      <button
+        class="chip clickable"
+        :class="{ selected: searchMode === 'keyword' }"
+        @click="searchMode = 'keyword'"
+      >
+        关键词
+      </button>
+      <button
+        class="chip clickable"
+        :class="{ selected: searchMode === 'hybrid' }"
+        title="需要先在「模型与问答」中启用语义检索"
+        @click="searchMode = 'hybrid'"
+      >
+        混合
+      </button>
     </div>
 
     <div v-if="enabledSources.length > 1" class="toolbar">

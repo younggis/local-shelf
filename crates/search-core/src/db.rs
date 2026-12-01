@@ -6,6 +6,7 @@ pub mod jobs;
 pub mod scans;
 pub mod settings;
 pub mod sources;
+pub mod vectors;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
