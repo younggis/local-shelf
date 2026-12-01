@@ -43,14 +43,8 @@ fn extended(path: &Path) -> PathBuf {
 fn setup(root: &Path) -> Database {
     let db = Database::open(root.join("index.db")).expect("db");
     let platform = StdFsPlatform::default();
-    let source = DiscoveredSource::new(
-        "manual.paths",
-        1,
-        "路径测试",
-        SourceKind::Manual,
-        root,
-    )
-    .verified();
+    let source =
+        DiscoveredSource::new("manual.paths", 1, "路径测试", SourceKind::Manual, root).verified();
     scan::register_sources(&db, &[source]).expect("register");
     let cancel = CancelFlag::new();
     let mut progress = |_p: scan::ScanProgress| {};
@@ -62,8 +56,14 @@ fn setup(root: &Path) -> Database {
         &mut progress,
     )
     .expect("scan");
-    search_core::jobs::drain_once(&db, &platform, &LineExtractor, 100, &ExtractBudget::default())
-        .expect("extract");
+    search_core::jobs::drain_once(
+        &db,
+        &platform,
+        &LineExtractor,
+        100,
+        &ExtractBudget::default(),
+    )
+    .expect("extract");
     db
 }
 
@@ -98,7 +98,10 @@ fn long_paths_beyond_max_path_are_indexed_and_openable() {
 
     let conn = db.writer().expect("writer");
     let (display, _) = search::openable_path(&conn, hit.path_id).expect("openable");
-    assert!(Path::new(&display).exists(), "long path must resolve: {display}");
+    assert!(
+        Path::new(&display).exists(),
+        "long path must resolve: {display}"
+    );
     assert!(display.chars().count() > 260);
 }
 

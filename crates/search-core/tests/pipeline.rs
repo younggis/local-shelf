@@ -467,7 +467,8 @@ fn extended_prefix_source_root_still_links_files() {
 }
 
 #[test]
-fn untracked_directories_are_not_enumerated() {    // A directory outside every source must never be indexed.
+fn untracked_directories_are_not_enumerated() {
+    // A directory outside every source must never be indexed.
     let (fixture, db) = setup();
     let platform = fixture.platform();
     let outside = fixture.root.join("Outside");
