@@ -19,8 +19,8 @@ use crate::model::{
 use crate::providers::{cosine_similarity, normalize, rrf, validate_vector, Embedder, RRF_K};
 use crate::text::{self, QueryPlan};
 
-const NAME_CANDIDATE_LIMIT: i64 = 800;
-const BODY_CANDIDATE_LIMIT: i64 = 1200;
+const NAME_CANDIDATE_LIMIT: i64 = 300;
+const BODY_CANDIDATE_LIMIT: i64 = 300;
 const MAX_PAGE: u32 = 100;
 /// Minimum cosine similarity for a semantic candidate to enter the fused list.
 ///
@@ -93,7 +93,7 @@ struct Row {
 
 #[derive(Debug, Clone)]
 struct BodyCandidate {
-    content_id: i64,
+    path_id: i64,
     rank: f64,
     text: String,
     locator: Option<serde_json::Value>,
@@ -162,64 +162,115 @@ fn name_candidates(conn: &Connection, plan: &QueryPlan) -> Result<Vec<(i64, f64)
     Ok(out)
 }
 
-fn body_candidates(conn: &Connection, plan: &QueryPlan) -> Result<Vec<BodyCandidate>> {
+fn count_matches(conn: &Connection, table: &str, expr: &str) -> Result<i64> {
+    let sql = format!("SELECT count(*) FROM {table} WHERE {table} MATCH ?1");
+    let count: i64 = conn.query_row(&sql, params![expr], |row| row.get(0))?;
+    Ok(count)
+}
+
+/// Above this many raw matches, skip BM25 ordering (it must score every match)
+/// and take the newest chunks instead. Ambiguous two-character queries such as
+/// "5G" otherwise dominate search latency.
+const MAX_MATCHES_FOR_RANKING: i64 = 4_000;
+
+fn body_candidates(conn: &Connection, plan: &QueryPlan, limit: i64) -> Result<Vec<BodyCandidate>> {
     let mut out = Vec::new();
     let trigram = plan.trigram_expr.clone();
     let bigram = plan.bigram_expr.clone();
 
+    // Join chunks → file_paths directly so SQLite can use
+    // `idx_file_paths_content`; resolving ids in a second IN(...) query forced a
+    // scan of the whole path table (tens of milliseconds per search).
     let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<BodyCandidate> {
         Ok(BodyCandidate {
-            content_id: row.get(1)?,
-            text: row.get(2)?,
+            path_id: row.get(0)?,
+            text: row.get(1)?,
             locator: row
-                .get::<_, String>(3)
+                .get::<_, String>(2)
                 .ok()
                 .and_then(|raw| serde_json::from_str(&raw).ok()),
-            kind: row.get(4)?,
-            rank: row.get(5)?,
+            kind: row.get(3)?,
+            rank: row.get(4)?,
         })
+    };
+
+    let (count_table, count_expr) = match (&trigram, &bigram) {
+        (Some(tri), _) => ("chunk_trigram", tri.clone()),
+        (None, Some(big)) => ("chunk_fts", big.clone()),
+        (None, None) => return Ok(out),
+    };
+    let ranked = count_matches(conn, count_table, &count_expr)? <= MAX_MATCHES_FOR_RANKING;
+
+    let ranking = |table: &str| {
+        if ranked {
+            format!("bm25({table})")
+        } else {
+            "0.0".to_string()
+        }
+    };
+    let order = |table: &str| {
+        if ranked {
+            // BM25 over the whole match set is acceptable while the set is small.
+            format!("ORDER BY bm25({table})")
+        } else {
+            // Careful: an ORDER BY here would sort every match (and the path join)
+            // before LIMIT. Without it SQLite streams FTS rows and stops at LIMIT.
+            String::new()
+        }
     };
 
     match (trigram, bigram) {
         (Some(tri), Some(big)) => {
-            let mut stmt = conn.prepare(
-                "SELECT c.id, c.content_id, c.text, c.locator_json, c.kind, bm25(chunk_fts)
+            let sql = format!(
+                "SELECT p.id, c.text, c.locator_json, c.kind, {rank}
                    FROM chunk_fts
                    JOIN chunks c ON c.id = chunk_fts.rowid
+                   JOIN file_paths p ON p.content_id = c.content_id AND p.deleted_at IS NULL
                   WHERE chunk_fts MATCH ?1
                     AND c.id IN (SELECT rowid FROM chunk_trigram WHERE chunk_trigram MATCH ?2)
-                  ORDER BY 6
+                  {order}
                   LIMIT ?3",
-            )?;
-            let rows = stmt.query_map(params![big, tri, BODY_CANDIDATE_LIMIT], map_row)?;
+                rank = ranking("chunk_fts"),
+                order = order("chunk_fts"),
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params![big, tri, limit], map_row)?;
             for row in rows {
                 out.push(row?);
             }
         }
         (Some(tri), None) => {
-            let mut stmt = conn.prepare(
-                "SELECT c.id, c.content_id, c.text, c.locator_json, c.kind, bm25(chunk_trigram)
+            let sql = format!(
+                "SELECT p.id, c.text, c.locator_json, c.kind, {rank}
                    FROM chunk_trigram
                    JOIN chunks c ON c.id = chunk_trigram.rowid
+                   JOIN file_paths p ON p.content_id = c.content_id AND p.deleted_at IS NULL
                   WHERE chunk_trigram MATCH ?1
-                  ORDER BY 6
+                  {order}
                   LIMIT ?2",
-            )?;
-            let rows = stmt.query_map(params![tri, BODY_CANDIDATE_LIMIT], map_row)?;
+                rank = ranking("chunk_trigram"),
+                order = order("chunk_trigram"),
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params![tri, limit], map_row)?;
             for row in rows {
                 out.push(row?);
             }
         }
         (None, Some(big)) => {
-            let mut stmt = conn.prepare(
-                "SELECT c.id, c.content_id, c.text, c.locator_json, c.kind, bm25(chunk_fts)
+            let sql = format!(
+                "SELECT p.id, c.text, c.locator_json, c.kind, {rank}
                    FROM chunk_fts
                    JOIN chunks c ON c.id = chunk_fts.rowid
+                   JOIN file_paths p ON p.content_id = c.content_id AND p.deleted_at IS NULL
                   WHERE chunk_fts MATCH ?1
-                  ORDER BY 6
+                  {order}
                   LIMIT ?2",
-            )?;
-            let rows = stmt.query_map(params![big, BODY_CANDIDATE_LIMIT], map_row)?;
+                rank = ranking("chunk_fts"),
+                order = order("chunk_fts"),
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params![big, limit], map_row)?;
             for row in rows {
                 out.push(row?);
             }
@@ -227,33 +278,8 @@ fn body_candidates(conn: &Connection, plan: &QueryPlan) -> Result<Vec<BodyCandid
         (None, None) => {}
     }
     out.sort_by(|left, right| left.rank.total_cmp(&right.rank));
-    out.truncate(BODY_CANDIDATE_LIMIT as usize);
+    out.truncate(limit as usize);
     Ok(out)
-}
-
-fn content_paths(conn: &Connection, content_ids: &[i64]) -> Result<HashMap<i64, Vec<i64>>> {
-    let mut map: HashMap<i64, Vec<i64>> = HashMap::new();
-    if content_ids.is_empty() {
-        return Ok(map);
-    }
-    let sql = format!(
-        "SELECT id, content_id FROM file_paths
-          WHERE deleted_at IS NULL AND content_id IN ({})",
-        placeholders(content_ids.len())
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let values: Vec<rusqlite::types::Value> = content_ids
-        .iter()
-        .map(|id| rusqlite::types::Value::Integer(*id))
-        .collect();
-    let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |row| {
-        Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-    })?;
-    for row in rows {
-        let (path_id, content_id) = row?;
-        map.entry(content_id).or_default().push(path_id);
-    }
-    Ok(map)
 }
 
 fn load_rows(conn: &Connection, ids: &[i64], request: &SearchRequest) -> Result<HashMap<i64, Row>> {
@@ -395,14 +421,11 @@ pub fn search(conn: &Connection, request: &SearchRequest) -> Result<SearchPage> 
     }
 
     let names = name_candidates(conn, &plan)?;
-    let bodies = body_candidates(conn, &plan).unwrap_or_else(|error| {
+    let bodies = body_candidates(conn, &plan, BODY_CANDIDATE_LIMIT).unwrap_or_else(|error| {
         tracing::warn!(%error, "body search failed; falling back to names");
         notices.push(SearchNotice::BodyIndexUnavailable);
         Vec::new()
     });
-
-    let body_content_ids: Vec<i64> = bodies.iter().map(|body| body.content_id).collect();
-    let path_map = content_paths(conn, &body_content_ids)?;
 
     let mut scores: HashMap<i64, f64> = HashMap::new();
     let mut kinds: HashMap<i64, Vec<MatchKind>> = HashMap::new();
@@ -415,25 +438,21 @@ pub fn search(conn: &Connection, request: &SearchRequest) -> Result<SearchPage> 
     }
 
     for body in &bodies {
-        let Some(path_ids) = path_map.get(&body.content_id) else {
-            continue;
-        };
+        let path_id = body.path_id;
         let bonus = (-body.rank * 50.0).clamp(0.0, 50.0);
-        for path_id in path_ids {
-            *scores.entry(*path_id).or_insert(0.0) += 20.0 + bonus;
-            let kind = if body.kind == "ocr" {
-                MatchKind::Ocr
-            } else {
-                MatchKind::Body
-            };
-            kinds.entry(*path_id).or_default().push(kind);
-            snippets.entry(*path_id).or_insert_with(|| {
-                (
-                    text::make_snippet(&body.text, &plan.terms, 160),
-                    body.locator.clone(),
-                )
-            });
-        }
+        *scores.entry(path_id).or_insert(0.0) += 20.0 + bonus;
+        let kind = if body.kind == "ocr" {
+            MatchKind::Ocr
+        } else {
+            MatchKind::Body
+        };
+        kinds.entry(path_id).or_default().push(kind);
+        snippets.entry(path_id).or_insert_with(|| {
+            (
+                text::make_snippet(&body.text, &plan.terms, 160),
+                body.locator.clone(),
+            )
+        });
     }
 
     let mut all_ids: Vec<i64> = scores.keys().copied().collect();
