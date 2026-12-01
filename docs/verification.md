@@ -173,14 +173,16 @@ SMOKE OK
 
 仓库 `younggis/local-shelf` 的 `.github/workflows/windows.yml` 在 `windows-latest` 上跑完整流水线，最近一次成功运行：
 
-- 运行：<https://github.com/younggis/local-shelf/actions/runs/46672438328>（head `096987c`，结论 **success**）
-- 步骤全部通过：Rust 1.100.0 安装 → pnpm/Node → Python 夹具 → 原生资源（PDFium + OCR 模型，带缓存）→ 构建 sidecar → `cargo fmt --check` → `cargo clippy -D warnings` → `cargo test --workspace`（114 项）→ `--example smoke` 端到端 → 前端 `vue-tsc` → NSIS 打包 → 记录哈希 → 上传安装包产物。
+- 运行：<https://github.com/younggis/local-shelf/actions/runs/46689399513>（head `bdb27a1`，结论 **success**）
+- 更早一次同代码成功运行：<https://github.com/younggis/local-shelf/actions/runs/46672438328>（head `096987c`）
+- 步骤全部通过：Rust 1.100.0 安装 → pnpm/Node → Python 夹具 → 原生资源（PDFium + OCR 模型，带缓存）→ 构建 sidecar → `cargo fmt --check` → `cargo clippy -D warnings` → `cargo test --workspace`（114 项）→ `--example smoke` 端到端 → 前端 `vue-tsc` → NSIS 打包（缓存打包器 + 3 次重试）→ 记录哈希 → 上传安装包产物。
 
 期间修复的 CI 问题：
 
 1. 模型/PDFium 下载偶发失败 → `curl --retry` + `actions/cache` 缓存 `resources/native|ocr`。
 2. clippy 先于 sidecar 构建 → `tauri-build` 校验 `externalBin` 失败；改为先构建 sidecar。
 3. 提交前未跑 `cargo fmt` → 格式检查失败；已在本地流程中固定 `cargo fmt --all`。
+4. NSIS 打包器下载偶发超时（同一流水线一次成功一次失败）→ 缓存 `~/AppData/Local/tauri/NSIS` 并把打包包在 3 次重试里。
 
 ## 4. 原生依赖
 
