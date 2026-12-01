@@ -169,7 +169,20 @@ SMOKE OK
 - 扫描版 PDF（A4 150dpi 渲染）：识别出标题、客户、金额、交付周期，页码定位 `page=1`。
 - 关键修复：DB 检测输出收缩文字核，必须 unclip（`area × 1.6 / perimeter`）才能覆盖完整字形；未 unclip 时首字被裁成「服价单」。
 
-## 3. 原生依赖
+## 3. Windows CI
+
+仓库 `younggis/local-shelf` 的 `.github/workflows/windows.yml` 在 `windows-latest` 上跑完整流水线，最近一次成功运行：
+
+- 运行：<https://github.com/younggis/local-shelf/actions/runs/46672438328>（head `096987c`，结论 **success**）
+- 步骤全部通过：Rust 1.100.0 安装 → pnpm/Node → Python 夹具 → 原生资源（PDFium + OCR 模型，带缓存）→ 构建 sidecar → `cargo fmt --check` → `cargo clippy -D warnings` → `cargo test --workspace`（114 项）→ `--example smoke` 端到端 → 前端 `vue-tsc` → NSIS 打包 → 记录哈希 → 上传安装包产物。
+
+期间修复的 CI 问题：
+
+1. 模型/PDFium 下载偶发失败 → `curl --retry` + `actions/cache` 缓存 `resources/native|ocr`。
+2. clippy 先于 sidecar 构建 → `tauri-build` 校验 `externalBin` 失败；改为先构建 sidecar。
+3. 提交前未跑 `cargo fmt` → 格式检查失败；已在本地流程中固定 `cargo fmt --all`。
+
+## 4. 原生依赖
 
 | 项 | 结果 |
 | --- | --- |
@@ -179,7 +192,7 @@ SMOKE OK
 | ONNX Runtime | ort 2.0.0-rc.15，静态链接；PP-OCRv4 det/rec 模型加载成功 |
 | NSIS | `pnpm tauri build --bundles nsis` 产出安装包（见 `docs/release-notes.md`） |
 
-## 4. 未验证 / 待实机确认
+## 5. 未验证 / 待实机确认
 
 1. **其余客户端规则**：百度网盘、阿里云盘、夸克等客户端本机未安装，相关规则仍为候选；企业微信只验证了缓存目录存在与附件被索引，未逐类核对可读附件；微信 4.x `msg\attach` 的内容形态未逐版本核对。
 2. **托盘菜单项与定时触发**：「关闭窗口留在托盘」「再次启动恢复窗口」已实测；托盘右键菜单的「立即更新 / 完全退出」、登录自启后的后台启动、23:00 定时与关机补做需要人工点击/等待一个完整日程，尚未逐项记录。补做判定逻辑有单元测试。
