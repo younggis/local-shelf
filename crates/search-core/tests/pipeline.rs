@@ -420,9 +420,54 @@ fn unchanged_rescan_is_idempotent() {
     assert_eq!(counts.0, 4, "four files indexed");
 }
 
+/// Regression: a source registered with a `\\?\` extended root must still link
+/// the files the walker reports through the cleaned display path. Before the fix
+/// every file was linked to nothing and then soft-deleted as "missing".
+#[cfg(windows)]
 #[test]
-fn untracked_directories_are_not_enumerated() {
-    // A directory outside every source must never be indexed.
+fn extended_prefix_source_root_still_links_files() {
+    let (fixture, db) = setup();
+    let platform = fixture.platform();
+    let root = fixture.root.join("Documents");
+
+    let mut source = search_core::model::DiscoveredSource::new(
+        "manual.prefixed",
+        1,
+        "长路径前缀根",
+        search_core::model::SourceKind::Manual,
+        &root,
+    )
+    .verified();
+    source.root = PathBuf::from(format!(r"\\?\{}", root.display()));
+    assert!(source.display_path.starts_with("F:") || !source.display_path.contains(r"\\?\"));
+
+    scan::register_sources(&db, &[source]).expect("register");
+    let outcome = run_scan(&db, &platform);
+    assert!(outcome.complete);
+    // The root is Documents: the contract plus the WeChat spreadsheet.
+    assert!(outcome.processed >= 2, "processed {}", outcome.processed);
+
+    // Files must remain visible and stay linked to the manual source.
+    let page = query(&db, "报价单");
+    assert!(
+        !page.hits.is_empty(),
+        "files walked via the clean path must still match their source"
+    );
+    let conn = db.writer().expect("writer");
+    let links: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM file_source_links l
+              JOIN sources s ON s.id = l.source_id
+             WHERE s.rule_id = 'manual.prefixed' AND l.active = 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("links");
+    assert!(links >= 2, "links: {links}");
+}
+
+#[test]
+fn untracked_directories_are_not_enumerated() {    // A directory outside every source must never be indexed.
     let (fixture, db) = setup();
     let platform = fixture.platform();
     let outside = fixture.root.join("Outside");

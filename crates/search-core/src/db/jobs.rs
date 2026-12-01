@@ -111,7 +111,10 @@ pub fn recover_expired(conn: &Connection, at: &str) -> Result<usize> {
     Ok(changed)
 }
 
-/// Discard queued work for a path whose version already moved on.
+/// Discard queued work whose idempotency key starts with `prefix`.
+///
+/// Kept for explicit maintenance flows; it must not run per scanned file because
+/// a `LIKE` scan over the jobs table makes a full scan quadratic.
 pub fn cancel_for_key_prefix(conn: &Connection, prefix: &str, at: &str) -> Result<usize> {
     let changed = conn.execute(
         "UPDATE jobs SET state = 'cancelled', updated_at = ?2

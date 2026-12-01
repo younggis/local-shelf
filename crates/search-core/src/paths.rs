@@ -56,6 +56,16 @@ pub fn clean_display(path: &Path) -> String {
     }
 }
 
+/// Path key derived from the cleaned display text.
+///
+/// Scanning walks `display_path`, so the keys of visited files are derived from
+/// the cleaned path. Source roots must use the same normalization or containment
+/// checks fail for paths that were passed in with a `\\?\` prefix (for example a
+/// folder picked through the file dialog).
+pub fn key_for_display(path: &Path) -> String {
+    path_key(Path::new(&clean_display(path)))
+}
+
 /// Lowercase extension without the dot.
 pub fn ext_lower(path: &Path) -> String {
     path.extension()

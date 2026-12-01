@@ -32,6 +32,7 @@ struct Args {
     query: String,
     open: bool,
     keep_data: bool,
+    metadata_only: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -40,6 +41,7 @@ fn parse_args() -> Result<Args, String> {
     let mut query = "报价单".to_string();
     let mut open = false;
     let mut keep_data = false;
+    let mut metadata_only = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -48,6 +50,7 @@ fn parse_args() -> Result<Args, String> {
             "--query" => query = args.next().unwrap_or(query),
             "--open" => open = true,
             "--keep-data" => keep_data = true,
+            "--metadata-only" => metadata_only = true,
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -57,6 +60,7 @@ fn parse_args() -> Result<Args, String> {
         query,
         open,
         keep_data,
+        metadata_only,
     })
 }
 
@@ -164,16 +168,18 @@ fn run() -> Result<(), String> {
     let budget = ExtractBudget::default();
     let mut extracted = 0i64;
     let mut failed = 0i64;
-    loop {
-        let report = jobs::drain_once(&db, platform.as_ref(), &engine, 25, &budget)
-            .map_err(|error| error.to_string())?;
-        extracted += report.extracted;
-        failed += report.failed;
-        if report.processed == 0 {
-            break;
+    if !args.metadata_only {
+        loop {
+            let report = jobs::drain_once(&db, platform.as_ref(), &engine, 25, &budget)
+                .map_err(|error| error.to_string())?;
+            extracted += report.extracted;
+            failed += report.failed;
+            if report.processed == 0 {
+                break;
+            }
         }
+        println!("extraction: extracted={extracted} failed={failed}");
     }
-    println!("extraction: extracted={extracted} failed={failed}");
 
     let handler = db.writer().map_err(|error| error.to_string())?;
     let page = search::search(&handler, &SearchRequest::new(args.query.clone()))

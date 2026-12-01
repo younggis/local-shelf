@@ -18,18 +18,19 @@
 
 ## 2. 自动化测试
 
-`cargo test --workspace`：**109 个测试全部通过**（0 失败、0 忽略）。
+`cargo test --workspace`：**113 个测试全部通过**（0 失败、0 忽略）。
 
 | 测试集 | 数量 | 覆盖内容 |
 | --- | --- | --- |
 | search-core 单元测试 | 43 | 中文分词/trigram/数字归一化/FTS 转义、路径键、调度补做、游标排序、规则发现、迁移与 FTS 自检、向量编解码/校验/RRF |
-| search-core 集成 `pipeline` | 9 | 发现→登记→扫描→入队→解析→搜索→打开；覆盖/移动/删除/取消/停用来源/失败遍历 |
+| search-core 集成 `pipeline` | 10 | 发现→登记→扫描→入队→解析→搜索→打开；覆盖/移动/删除/取消/停用来源/失败遍历/扩展前缀根 |
 | search-core 集成 `semantic` | 8 | 混合检索补齐关键词未命中、无向量时降级、维度不一致拒绝、引用校验、无证据回答、停用来源隔离、取消、覆盖率 |
 | extract-worker 单元测试 | 32 | 编码回退、CSV 引号、DOCX 表格、PPTX 幻灯片、XLSX 数字、分块、格式识别、CTC 解码、阅读顺序 |
 | extract-worker `pdf_native` | 5 | 真实 PDFium 载入、页面文本、扫描页标记、损坏 PDF、引擎就绪 |
 | extract-worker `pdf_unavailable` | 2 | 缺少 PDFium 时返回 `pdf_unavailable`，不 panic |
 | extract-worker `ocr_native` | 4 | 真实 PP-OCRv4 识别中文截图、扫描 PDF 逐页 OCR、小图跳过、无模型时返回 `ocr_unavailable` |
 | platform-win 单元测试 | 1 | 客户端名称分类（企业微信/微信/WPS/QQ） |
+| platform-win `windows_paths` | 3 | 260+ 长路径、硬链接共享内容、跨目录重复内容 |
 | model-client 单元测试 | 6 | 维度/非有限值/零范数校验、Mock 嵌入确定性、余弦边界、Mock 引用行为、Profile 标签 |
 
 ### 真实 Windows 端到端冒烟
@@ -88,7 +89,32 @@ SMOKE OK
 
 过程中发现并修复：`search_documents` 命令原先直接调用关键词检索，导致界面选择「混合」仍提示语义不可用；改为按设置构造 Embedder 后调用 `search_with_embedder`。
 
-扫描吞吐优化记录：首版对每个文件 `CreateFileW` 取卷/文件 ID，29k 文件耗时约 8 分钟；改为使用目录枚举自带元数据、仅在解析时按需取文件标识后，29.6k 文件 52.6 秒完成（约 560 文件/秒，5 万文件推算约 90 秒，满足 120 秒目标）。解析改为一进程多请求 + 并行通道（默认 2 条）后，OCR 密集队列从 1.3 个/秒提升到 7.6 个/秒；小图（短边 < 48px）只索引文件名，避免头像拖慢队列。
+扫描吞吐优化记录：首版对每个文件 `CreateFileW` 取卷/文件 ID，29k 文件耗时约 8 分钟；改为使用目录枚举自带元数据、仅在解析时按需取文件标识后，29.6k 文件 52.6 秒完成。随后发现逐文件 `LIKE 'extract:{id}:%'` 取消旧任务的语句让任务表扫描变成 O(n²)：5 万文件基准耗时 **301 秒**；移除该热路径（旧任务由 `observedVersion` 校验丢弃）后，同样 5 万文件 **8.1 秒**完成元数据索引、0 错误、首个目标文件 2 ms 命中。
+
+### 5 万文件元数据基准（固定目录夹具）
+
+```
+python scripts/make-bench.py --root target/bench-fixture --files 50000
+cargo run -p platform-win --example smoke -- --root target/bench-fixture --data target/bench-data --query doc-049999 --metadata-only
+```
+
+```
+scan #1 state=Completed processed=50000 discovered=50000 errors=0 complete=true queued=50000 in 8124 ms
+query "doc-049999": 1 hits (2 ms, scanned_rows=1)
+SMOKE OK
+```
+
+同时修复：来源以 `\\?\` 扩展路径登记时，root_key 带前缀而遍历路径是清理后的显示路径，导致包含判断失败、全部文件被误判为缺失并软删除。现在来源键与路径键统一用 `key_for_display`，并有回归测试（`extended_prefix_source_root_still_links_files`）。
+
+### 路径边界实机验证
+
+| 场景 | 结果 |
+| --- | --- |
+| 260+ 长路径 | 深层目录 > 300 字符的文件被索引、可按名称搜索、`openable_path` 能解析并确认存在 |
+| 硬链接 | 同一内容两个路径都出现在结果中，共享同一个 `content_id`（正文只存一次） |
+| 跨目录重复内容 | 两个目录中的相同字节只生成一条 `contents` 记录 |
+
+解析侧吞吐：常驻 worker + 2 条并行通道后，OCR 密集队列从 1.3 个/秒提升到 7.6 个/秒；短边 < 48px 的图标/头像跳过识别，只索引文件名。
 
 ### OCR 精度实测
 
@@ -111,8 +137,8 @@ SMOKE OK
 1. **真实客户端目录规则**：本机没有微信、QQ 客户端，`wechat.3x/4x`、`qq.nt` 规则只用合成目录验证了结构签名，仍标记「候选」。企业微信缓存目录真实命中，但未验证附件类型完整性。
 2. **托盘菜单项与定时触发**：「关闭窗口留在托盘」「再次启动恢复窗口」已实测；托盘右键菜单的「立即更新 / 完全退出」、登录自启后的后台启动、23:00 定时与关机补做需要人工点击/等待一个完整日程，尚未逐项记录。补做判定逻辑有单元测试。
 3. **云盘占位**：本机 OneDrive 未放置在线占位文件，占位判定仅按属性位实现，未做「不触发下载」实测。
-4. **长路径 / 硬链接 / 拒绝访问 / 重解析点**：代码路径已实现（`\\?\`、文件 ID、重解析点跳过），未逐项实机验收。
-5. **Windows CI**：`.github/workflows/windows.yml` 已写入，但未在本仓库实际运行。
+4. **拒绝访问目录**：代码路径会标记 `partial` 且不删除，但未在实机用 ACL 拒读目录逐项验证（需改权限，风险较高，留待受控测试账户）。
+5. **Windows CI**：`.github/workflows/windows.yml` 已写入并随仓库推送，但尚未确认首次运行结果。
 6. **模型与问答**：Ollama 未安装，真实 `bge-m3` / 对话模型的连接、维度与延迟未实测；已用 Mock Provider 在安装版 UI 里验证向量索引、混合检索、引用与「未启用」降级。远程 Provider（OpenAI 兼容）只有单元级实现，未做连通性验证。
-7. **大规模性能**：5 万文件推算约 90 秒（29.6k 实测 52.6 秒），未在 5 万文件夹具上直接测量；全文查询 P95 未测。
+7. **全文查询延迟**：5 万文件元数据索引实测 8.1 秒，但「20 万片段、热缓存 P95 ≤ 350 ms」的检索基准确认未在 5 万文件全文场景压测（当前真实数据 1,842 片段、查询 2–9 ms）。
 8. **照片类图片 OCR**：全盘首次索引时大量照片进入 OCR 队列，实测约 7.6 个/秒；未做「跳过明显非文字图片」的优化。

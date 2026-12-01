@@ -79,8 +79,9 @@ fn flush_batch(
             } else {
                 100
             };
-            // Retire queued work for older versions of the same file.
-            job_repo::cancel_for_key_prefix(&tx, &format!("extract:{}:", outcome.path_id), &at)?;
+            // Stale queued jobs for an older version are harmless: the worker
+            // compares `observedVersion` before committing and discards them, so
+            // no per-file index scan is needed here (that scan was O(n²)).
             let payload = serde_json::json!({
                 "pathId": outcome.path_id,
                 "path": meta.display_path,

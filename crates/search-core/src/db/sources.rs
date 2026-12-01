@@ -13,7 +13,8 @@ fn parse_json_array(value: &str) -> Vec<String> {
 /// User intent (`enabled`) and the last health state are preserved across
 /// restarts; rule metadata is refreshed so a newer rule version wins.
 pub fn upsert(conn: &Connection, source: &DiscoveredSource, scan_time: &str) -> Result<i64> {
-    let root_key = crate::paths::path_key(&source.root);
+    // Must match the keys produced by the scanner, which walks `display_path`.
+    let root_key = crate::paths::key_for_display(&source.root);
     let existing: Option<i64> = conn
         .query_row(
             "SELECT id FROM sources WHERE root_key = ?1",
