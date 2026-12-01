@@ -134,6 +134,8 @@ export interface RuntimeStatus {
   jobs: JobCounts;
 }
 
+export type ModelProvider = "ollama" | "openai";
+
 export interface Settings {
   scheduleMode: ScheduleMode;
   dailyTime: string;
@@ -145,6 +147,9 @@ export interface Settings {
   embeddingEnabled: boolean;
   chatEnabled: boolean;
   ollamaBaseUrl: string;
+  modelProvider: ModelProvider;
+  openaiBaseUrl: string;
+  openaiApiKey: string;
   embeddingModel: string;
   chatModel: string;
   embeddingDims: number;

@@ -172,17 +172,58 @@ refreshStatus();
     </div>
 
     <div v-if="draft" class="card card-pad">
-      <h2 class="section-title">本机模型服务</h2>
+      <h2 class="section-title">模型服务</h2>
       <p class="section-hint">
-        支持 Ollama 原生协议（<span class="mono">/api/embed</span>、<span class="mono">/api/chat</span>）。
-        未安装 Ollama 不影响扫描与基础搜索。
+        本机 Ollama（<span class="mono">/api/embed</span>、<span class="mono">/api/chat</span>）或任意
+        OpenAI 兼容服务（DashScope 兼容模式、vLLM、OpenAI）。未安装服务不影响扫描与基础搜索。
       </p>
 
-      <div class="grid-2">
-        <div class="field">
+      <div class="field" style="max-width: 360px">
+        <label>服务类型</label>
+        <div class="row" style="gap: 8px">
+          <button
+            class="btn"
+            :class="{ primary: draft.modelProvider === 'ollama' }"
+            @click="draft.modelProvider = 'ollama'"
+          >
+            本机 Ollama
+          </button>
+          <button
+            class="btn"
+            :class="{ primary: draft.modelProvider === 'openai' }"
+            @click="draft.modelProvider = 'openai'"
+          >
+            OpenAI 兼容
+          </button>
+        </div>
+      </div>
+
+      <div class="grid-2" style="margin-top: 14px">
+        <div v-if="draft.modelProvider === 'ollama'" class="field">
           <label>服务地址</label>
           <input v-model="draft.ollamaBaseUrl" class="input" type="url" placeholder="http://127.0.0.1:11434" />
         </div>
+        <template v-else>
+          <div class="field">
+            <label>Base URL（含版本段）</label>
+            <input
+              v-model="draft.openaiBaseUrl"
+              class="input"
+              type="url"
+              placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1"
+            />
+          </div>
+          <div class="field">
+            <label>API Key</label>
+            <input
+              v-model="draft.openaiApiKey"
+              class="input"
+              type="password"
+              placeholder="留空则读取 MODEL_OPENAI_API_KEY"
+            />
+            <span class="small muted">保存在本机设置中，仅用于该地址；环境变量优先。</span>
+          </div>
+        </template>
         <div class="field">
           <label>Embedding 输出维度</label>
           <input v-model.number="draft.embeddingDims" class="input" type="number" min="1" max="8192" />

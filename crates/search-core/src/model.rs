@@ -514,6 +514,18 @@ impl ScheduleMode {
     }
 }
 
+/// Which remote/local model service backs embeddings and chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ModelProvider {
+    /// Local Ollama daemon (`/api/embed`, `/api/chat`).
+    #[default]
+    #[serde(rename = "ollama")]
+    Ollama,
+    /// Any OpenAI-compatible endpoint (DashScope compatible mode, vLLM, OpenAI).
+    #[serde(rename = "openai")]
+    OpenAi,
+}
+
 /// User-configurable settings persisted as key/value rows.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -529,6 +541,15 @@ pub struct Settings {
     pub embedding_enabled: bool,
     pub chat_enabled: bool,
     pub ollama_base_url: String,
+    /// Embedding/chat service used when `embedding_enabled`/`chat_enabled`.
+    #[serde(default)]
+    pub model_provider: ModelProvider,
+    /// Full OpenAI-compatible API root, including the version segment.
+    #[serde(default = "default_openai_base_url")]
+    pub openai_base_url: String,
+    /// Stored in the local settings row; leave empty to rely on the environment.
+    #[serde(default)]
+    pub openai_api_key: String,
     pub embedding_model: String,
     pub chat_model: String,
     /// Declared output dimension of the embedding model; must match the provider.
@@ -539,6 +560,10 @@ pub struct Settings {
 
 fn default_embedding_dims() -> u32 {
     1024
+}
+
+fn default_openai_base_url() -> String {
+    "https://api.openai.com/v1".to_string()
 }
 
 impl Default for Settings {
@@ -554,6 +579,9 @@ impl Default for Settings {
             embedding_enabled: false,
             chat_enabled: false,
             ollama_base_url: "http://127.0.0.1:11434".to_string(),
+            model_provider: ModelProvider::Ollama,
+            openai_base_url: default_openai_base_url(),
+            openai_api_key: String::new(),
             embedding_model: "bge-m3".to_string(),
             chat_model: "qwen2.5:7b".to_string(),
             embedding_dims: default_embedding_dims(),
@@ -586,4 +614,55 @@ pub struct IndexStatus {
     pub worker_ready: bool,
     pub ocr_ready: bool,
     pub pdf_ready: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_settings_json_gains_provider_defaults() {
+        let legacy = r#"{
+            "scheduleMode": "daily",
+            "dailyTime": "23:00",
+            "idleSeconds": 600,
+            "runOnStartup": true,
+            "keepInTray": true,
+            "extractConcurrency": 2,
+            "ocrEnabled": true,
+            "embeddingEnabled": false,
+            "chatEnabled": false,
+            "ollamaBaseUrl": "http://127.0.0.1:11434",
+            "embeddingModel": "bge-m3",
+            "chatModel": "qwen2.5:7b",
+            "embeddingDims": 1024,
+            "maxFileBytes": 268435456
+        }"#;
+        let settings: Settings = serde_json::from_str(legacy).expect("legacy settings");
+        assert_eq!(settings.model_provider, ModelProvider::Ollama);
+        assert_eq!(settings.openai_base_url, "https://api.openai.com/v1");
+        assert!(settings.openai_api_key.is_empty());
+    }
+
+    #[test]
+    fn openai_settings_round_trip() {
+        let settings = Settings {
+            model_provider: ModelProvider::OpenAi,
+            openai_base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".to_string(),
+            openai_api_key: "sk-test".to_string(),
+            embedding_model: "text-embedding-v4".to_string(),
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).expect("serialize");
+        assert!(
+            json.contains("\"modelProvider\":\"openai\""),
+            "unexpected serialization: {json}"
+        );
+        let parsed: Settings = serde_json::from_str(&json).expect("parse");
+        assert_eq!(parsed.model_provider, ModelProvider::OpenAi);
+        assert_eq!(
+            parsed.openai_base_url,
+            "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        );
+    }
 }

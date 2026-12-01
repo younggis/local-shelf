@@ -14,9 +14,6 @@ use crate::error::{CoreError, Result};
 use crate::platform::CancelFlag;
 use crate::providers::{normalize, validate_vector, Embedder, RRF_K};
 
-/// Chunks per provider call. Small enough to keep memory bounded, large enough
-/// to amortize one HTTP round trip.
-pub const BATCH_SIZE: usize = 16;
 /// Hard cap on characters sent to the embedding model for one chunk.
 pub const MAX_EMBED_CHARS: usize = 2_000;
 
@@ -58,7 +55,7 @@ pub fn run_once(
         }
         let batch = {
             let conn = db.writer()?;
-            vectors::missing_chunks(&conn, profile_id, BATCH_SIZE)?
+            vectors::missing_chunks(&conn, profile_id, embedder.batch_size().clamp(1, 64))?
         };
         if batch.is_empty() {
             break;

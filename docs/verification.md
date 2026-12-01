@@ -18,21 +18,21 @@
 
 ## 2. 自动化测试
 
-`cargo test --workspace`：**114 个测试全部通过**（0 失败、0 忽略）。
+`cargo test --workspace`：**119 个测试全部通过**（0 失败、0 忽略）。
 
 | 测试集 | 数量 | 覆盖内容 |
 | --- | --- | --- |
-| search-core 单元测试 | 43 | 中文分词/trigram/数字归一化/FTS 转义、路径键、调度补做、游标排序、规则发现、迁移与 FTS 自检、向量编解码/校验/RRF |
+| search-core 单元测试 | 45 | 中文分词/trigram/数字归一化/FTS 转义、路径键、调度补做、游标排序、规则发现、迁移与 FTS 自检、向量编解码/校验/RRF、设置兼容性 |
 | search-core 集成 `pipeline` | 10 | 发现→登记→扫描→入队→解析→搜索→打开；覆盖/移动/删除/取消/停用来源/失败遍历/扩展前缀根 |
 | search-core 集成 `semantic` | 8 | 混合检索补齐关键词未命中、无向量时降级、维度不一致拒绝、引用校验、无证据回答、停用来源隔离、取消、覆盖率 |
-| extract-worker 单元测试 | 32 | 编码回退、CSV 引号、DOCX 表格、PPTX 幻灯片、XLSX 数字、分块、格式识别、CTC 解码、阅读顺序 |
+| extract-worker 单元测试 | 31 | 编码回退、CSV 引号、DOCX 表格、PPTX 幻灯片、XLSX 数字、分块、格式识别、CTC 解码、阅读顺序 |
 | extract-worker `pdf_native` | 5 | 真实 PDFium 载入、页面文本、扫描页标记、损坏 PDF、引擎就绪 |
 | extract-worker `pdf_unavailable` | 2 | 缺少 PDFium 时返回 `pdf_unavailable`，不 panic |
 | extract-worker `ocr_native` | 4 | 真实 PP-OCRv4 识别中文截图、扫描 PDF 逐页 OCR、小图跳过、无模型时返回 `ocr_unavailable` |
 | platform-win 单元测试 | 1 | 客户端名称分类（企业微信/微信/WPS/QQ） |
 | platform-win `windows_paths` | 3 | 260+ 长路径、硬链接共享内容、跨目录重复内容 |
 | platform-win `cloud_placeholder` | 1 | 离线属性占位只登记元数据、补水后（大小/时间不变）重新解析 |
-| model-client 单元测试 | 6 | 维度/非有限值/零范数校验、Mock 嵌入确定性、余弦边界、Mock 引用行为、Profile 标签 |
+| model-client 单元测试 | 9 | 维度/非有限值/零范数校验、Mock 嵌入确定性、余弦边界、Mock 引用行为、Profile 标签、OpenAI 兼容 profile 与批次上限 |
 
 ### 真实 Windows 端到端冒烟
 
@@ -92,6 +92,28 @@ SMOKE OK
 过程中发现并修复：`search_documents` 命令原先直接调用关键词检索，导致界面选择「混合」仍提示语义不可用；改为按设置构造 Embedder 后调用 `search_with_embedder`。
 
 扫描吞吐优化记录：首版对每个文件 `CreateFileW` 取卷/文件 ID，29k 文件耗时约 8 分钟；改为使用目录枚举自带元数据、仅在解析时按需取文件标识后，29.6k 文件 52.6 秒完成。随后发现逐文件 `LIKE 'extract:{id}:%'` 取消旧任务的语句让任务表扫描变成 O(n²)：5 万文件基准耗时 **301 秒**；移除该热路径（旧任务由 `observedVersion` 校验丢弃）后，同样 5 万文件 **8.1 秒**完成元数据索引、0 错误、首个目标文件 2 ms 命中。
+
+### 真实 OpenAI 兼容端点（DashScope 兼容模式）
+
+本机没有 Ollama，但有可用的 DashScope 兼容端点（`text-embedding-v4` + `qwen3.6-flash`），因此真实模型链路已实测，不再只依赖 Mock：
+
+| 步骤 | 命令 / 操作 | 结果 |
+| --- | --- | --- |
+| 嵌入连通性 | `cargo run -p model-client --example probe` | `openai/text-embedding-v4@1024d`，返回 1024 维 |
+| 对话连通性 | 同上 | `openai/qwen3.6-flash`，回复 `OK` |
+| 应用内「测试连接」 | 安装版模型页 | 「openai 可用：嵌入与对话均通过（检测维度 1024 / 配置 1024）」 |
+| 向量写入 | 「建立向量索引」（`LOCAL_SEARCH_EMBED_MAX_BATCHES=4` 限流） | `已写入 40 个片段`，profile `openai/text-embedding-v4@1024d` |
+| 真实问答 | 提问「皮克豆平台的退款规则是什么？」 | `openai/qwen3.6-flash · 12.3 s · 6 条证据`，回答引用证据并指出文档仍为「发布前待补充」草案 |
+| 无证据问答 | 提问「腾讯电子签的个人借条里有哪些关键信息？」 | 明确回答未找到相关内容，未编造 |
+| 混合检索 | 搜索页「混合」搜「退款规则」 | 5 条结果、447 ms（含查询向量的一次真实嵌入调用） |
+
+配置方式：模型页选择「OpenAI 兼容」，填写 Base URL（含版本段，例如
+`https://dashscope.aliyuncs.com/compatible-mode/v1`）、API Key 与模型名；也可以用环境变量覆盖设置（
+`MODEL_OPENAI_BASE_URL`、`MODEL_OPENAI_API_KEY`、`MODEL_EMBEDDING_MODEL`、`MODEL_OPENAI_MODEL`），环境变量优先。
+
+实测发现并修复：DashScope 的 `text-embedding-v4` 单次最多 10 条输入，固定 16 条批次会被拒绝（`batch size is invalid`）；`Embedder` 增加 `batch_size()`，OpenAI 兼容实现返回 10，其余保持 16。`LOCAL_SEARCH_EMBED_MAX_BATCHES` 仅用于验证时限流，不是界面开关。
+
+成本提示：全量语料（本机 18.8 万片段）走远程嵌入会产生较多调用；默认 `drain` 以 180 秒为上限分批写入，可随时取消。
 
 ### 真实客户端目录验证（本机已安装微信 / QQ / 企业微信）
 
@@ -175,7 +197,7 @@ SMOKE OK
 
 - 运行：<https://github.com/younggis/local-shelf/actions/runs/46689399513>（head `bdb27a1`，结论 **success**）
 - 更早一次同代码成功运行：<https://github.com/younggis/local-shelf/actions/runs/46672438328>（head `096987c`）
-- 步骤全部通过：Rust 1.100.0 安装 → pnpm/Node → Python 夹具 → 原生资源（PDFium + OCR 模型，带缓存）→ 构建 sidecar → `cargo fmt --check` → `cargo clippy -D warnings` → `cargo test --workspace`（114 项）→ `--example smoke` 端到端 → 前端 `vue-tsc` → NSIS 打包（缓存打包器 + 3 次重试）→ 记录哈希 → 上传安装包产物。
+- 步骤全部通过：Rust 1.100.0 安装 → pnpm/Node → Python 夹具 → 原生资源（PDFium + OCR 模型，带缓存）→ 构建 sidecar → `cargo fmt --check` → `cargo clippy -D warnings` → `cargo test --workspace`（119 项）→ `--example smoke` 端到端 → 前端 `vue-tsc` → NSIS 打包（缓存打包器 + 3 次重试）→ 记录哈希 → 上传安装包产物。
 
 期间修复的 CI 问题：
 
@@ -201,6 +223,6 @@ SMOKE OK
 3. **云盘占位**：已用 `FILE_ATTRIBUTE_OFFLINE` 做属性级验证（不读正文、补水后重新解析）；真实 OneDrive 在线占位与 `CfGetPlaceholderState` 细粒度状态未实测。
 4. **拒绝访问目录**：代码路径会标记 `partial` 且不删除，但未在实机用 ACL 拒读目录逐项验证（需改权限，风险较高，留待受控测试账户）。
 5. **Windows CI**：`.github/workflows/windows.yml` 已写入并随仓库推送，但尚未确认首次运行结果。
-6. **模型与问答**：Ollama 未安装，真实 `bge-m3` / 对话模型的连接、维度与延迟未实测；已用 Mock Provider 在安装版 UI 里验证向量索引、混合检索、引用与「未启用」降级。远程 Provider（OpenAI 兼容）只有单元级实现，未做连通性验证。
+6. **模型与问答**：DashScope 兼容端点（`text-embedding-v4` + `qwen3.6-flash`）已实测嵌入、对话、向量写入、混合检索与带引用问答；本机未安装 Ollama，其分支未实测。远程服务全量嵌入会持续调用付费接口，本机只做了限流子集（40 片段）；rerank（`gte-rerank-v2`）未接入。
 7. **全文查询延迟**：5 万文件元数据索引实测 8.1 秒，但「20 万片段、热缓存 P95 ≤ 350 ms」的检索基准确认未在 5 万文件全文场景压测（当前真实数据 1,842 片段、查询 2–9 ms）。
 8. **照片类图片 OCR**：全盘首次索引时大量照片进入 OCR 队列，实测约 7.6 个/秒；未做「跳过明显非文字图片」的优化。

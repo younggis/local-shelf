@@ -122,10 +122,12 @@ SQLite 的 `unicode61` 会把连续汉字当成一个 token，`报价单` 无法
 ## 10. 语义检索与问答（M4）
 
 - **默认关闭**：`embedding_enabled` / `chat_enabled` 都来自设置；关闭时不构造任何 Provider，关键词检索与 OCR 完全不受影响。失败时 `search_with_embedder` 捕获错误、追加「语义不可用」提示并返回关键词结果。
+- **Provider 选择**：模型页可选「本机 Ollama」或「OpenAI 兼容」；OpenAI 兼容的 `base_url` 含版本段（如 `.../compatible-mode/v1`），请求发往 `{base}/embeddings` 与 `{base}/chat/completions`。环境变量 `MODEL_OPENAI_BASE_URL` / `MODEL_OPENAI_API_KEY` / `MODEL_EMBEDDING_MODEL` / `MODEL_OPENAI_MODEL` 优先于设置，便于部署时注入凭据而不改写用户配置；Key 不写入日志。
+- **批次大小**：`Embedder::batch_size()` 由实现决定（Ollama 16、OpenAI 兼容 10、Mock 16）。DashScope `text-embedding-v4` 超过 10 条会返回 `batch size is invalid`，固定 16 会让整批失败且不写入向量。
 - **身份隔离**：向量按 `(provider, model, revision, dims)` 建档；维度不一致在写入前拒绝（`validate_vector`），不同模型的向量不会混算。BLOB 用小端 f32，读取时校验长度与维度。
 - **融合**：关键词与语义各取前 100，按 `1/(60+rank)` 做 RRF；文件名完全匹配额外加分，保证订单号、型号等精确查询不被语义结果挤掉。语义候选设有 0.35 的余弦下限，避免无关片段进入证据。
 - **向量规模**：首版在内存中精确扫描，上限 50,000 条 / 256 MiB；超出时页面显示「部分覆盖」，全文仍覆盖全部来源。
 - **证据与引用**：最多 6 条互不重复的文件，编号 E1…En，连同文件、路径、定位一起发给模型；回答里只接受本次发送过的编号，非法编号被忽略并标记降级；模型不给引用时提示「以证据原文为准」；无证据直接回答未找到。
-- **可验证性**：`LOCAL_SEARCH_MODEL_MOCK=1` 让应用改用确定性 Mock Provider，可在没有 Ollama 的机器上跑通「建库→混合检索→引用问答」整条 UI 链路；这是环境变量，不是界面开关。
+- **可验证性**：`LOCAL_SEARCH_MODEL_MOCK=1` 让应用改用确定性 Mock Provider，可在没有模型服务的机器上跑通「建库→混合检索→引用问答」整条 UI 链路；这是环境变量，不是界面开关。真实链路已用 DashScope 兼容端点（`text-embedding-v4` + `qwen3.6-flash`）实测，见 `docs/verification.md`。
 - **取消**：扫描与向量建库按批次检查取消标志；问答的取消是协作式的——界面立刻停止等待并丢弃迟到的结果，但已发出的非流式模型请求本身不会被网络层中断。真正的流式中断需要后续接入流式协议。
-- **已知边界**：Ollama 的 `/api/embed` 与 `/api/chat` 为非流式实现；流式回答、OpenAI 兼容对话的实机连通性尚未验证。
+- **已知边界**：Ollama 的 `/api/embed` 与 `/api/chat` 为非流式实现；流式回答未实现；Ollama 分支本机未实测（无服务），DashScope 兼容分支已实测。

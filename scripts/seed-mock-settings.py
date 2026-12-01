@@ -47,6 +47,9 @@ def default_settings() -> dict:
         "embeddingEnabled": False,
         "chatEnabled": False,
         "ollamaBaseUrl": "http://127.0.0.1:11434",
+        "modelProvider": "ollama",
+        "openaiBaseUrl": "https://api.openai.com/v1",
+        "openaiApiKey": "",
         "embeddingModel": "bge-m3",
         "chatModel": "qwen2.5:7b",
         "embeddingDims": 1024,
@@ -86,8 +89,8 @@ def main() -> int:
     )
     if args.clear_vectors:
         connection.execute("DELETE FROM embeddings")
-        connection.execute("DELETE FROM model_profiles WHERE provider_kind = 'mock'")
-        print("vectors cleared")
+        connection.execute("DELETE FROM model_profiles")
+        print("vectors and profiles cleared")
     connection.commit()
     connection.close()
     print(

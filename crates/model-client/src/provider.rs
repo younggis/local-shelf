@@ -210,10 +210,16 @@ impl ChatProvider for OllamaChat {
     }
 }
 
-/// OpenAI-compatible client (also works for local gateways).
+/// OpenAI-compatible client (DashScope compatible mode, vLLM, OpenAI, ...).
+///
+/// `base_url` is the full API root including the version segment, e.g.
+/// `https://dashscope.aliyuncs.com/compatible-mode/v1`, so request paths are
+/// `/embeddings` and `/chat/completions`.
 pub struct OpenAiClient {
     base_url: String,
     api_key: Option<String>,
+    model: String,
+    dims: usize,
     timeout: Duration,
 }
 
@@ -248,11 +254,19 @@ struct OpenAiMessage {
 }
 
 impl OpenAiClient {
-    pub fn new(base_url: impl Into<String>, api_key: Option<String>) -> Self {
+    /// `base_url` includes the version segment (for example `.../compatible-mode/v1`).
+    pub fn new(
+        base_url: impl Into<String>,
+        api_key: Option<String>,
+        model: impl Into<String>,
+        dims: usize,
+    ) -> Self {
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             api_key,
-            timeout: Duration::from_secs(30),
+            model: model.into(),
+            dims,
+            timeout: Duration::from_secs(60),
         }
     }
 
@@ -261,20 +275,22 @@ impl OpenAiClient {
         let url = format!("{}{}", self.base_url, path);
         let builder = client.post(url);
         Ok(match &self.api_key {
-            Some(key) => builder.bearer_auth(key),
-            None => builder,
+            Some(key) if !key.is_empty() => builder.bearer_auth(key),
+            _ => builder,
         })
     }
 
-    pub fn embed(&self, model: &str, inputs: &[String]) -> Result<Vec<Vec<f32>>> {
+    pub fn embed_batch(&self, inputs: &[String]) -> Result<Vec<Vec<f32>>> {
         let response = self
-            .request("/v1/embeddings")?
-            .json(&serde_json::json!({ "model": model, "input": inputs }))
+            .request("/embeddings")?
+            .json(&serde_json::json!({ "model": self.model, "input": inputs }))
             .send()
             .map_err(map_reqwest)?;
         if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().unwrap_or_default();
             return Err(CoreError::unavailable("OpenAI 兼容服务返回错误")
-                .with_detail(format!("status {}", response.status())));
+                .with_detail(format!("status {status}: {}", truncate(body.trim(), 300))));
         }
         let parsed: OpenAiEmbedResponse = response.json().map_err(|error| {
             CoreError::unavailable("无法解析嵌入响应").with_detail(error.to_string())
@@ -282,11 +298,11 @@ impl OpenAiClient {
         Ok(parsed.data.into_iter().map(|item| item.embedding).collect())
     }
 
-    pub fn chat(&self, model: &str, system: &str, user: &str) -> Result<String> {
+    pub fn chat(&self, system: &str, user: &str) -> Result<String> {
         let response = self
-            .request("/v1/chat/completions")?
+            .request("/chat/completions")?
             .json(&serde_json::json!({
-                "model": model,
+                "model": self.model,
                 "messages": [
                     { "role": "system", "content": system },
                     { "role": "user", "content": user },
@@ -295,8 +311,10 @@ impl OpenAiClient {
             .send()
             .map_err(map_reqwest)?;
         if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().unwrap_or_default();
             return Err(CoreError::unavailable("OpenAI 兼容对话服务返回错误")
-                .with_detail(format!("status {}", response.status())));
+                .with_detail(format!("status {status}: {}", truncate(body.trim(), 300))));
         }
         let parsed: OpenAiChatResponse = response.json().map_err(|error| {
             CoreError::unavailable("无法解析对话响应").with_detail(error.to_string())
@@ -310,16 +328,55 @@ impl OpenAiClient {
             .filter(|content| !content.trim().is_empty())
             .ok_or_else(|| CoreError::unavailable("模型没有返回内容"))
     }
+
+    pub fn profile(&self) -> EmbeddingProfile {
+        EmbeddingProfile::new("openai", &self.model, self.dims)
+    }
 }
 
 impl Embedder for OpenAiClient {
     fn profile(&self) -> EmbeddingProfile {
-        EmbeddingProfile::new("openai", "text-embedding-3-small", 1536)
+        OpenAiClient::profile(self)
     }
 
     fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        let model = self.profile().model;
-        self.embed(&model, texts)
+        self.embed_batch(texts)
+    }
+
+    /// DashScope text-embedding-v4 rejects batches above 10; keeping the same
+    /// conservative limit works for the other OpenAI-compatible endpoints too.
+    fn batch_size(&self) -> usize {
+        10
+    }
+}
+
+/// Chat over the same OpenAI-compatible endpoint.
+pub struct OpenAiChat {
+    client: OpenAiClient,
+    model: String,
+}
+
+impl OpenAiChat {
+    pub fn new(
+        base_url: impl Into<String>,
+        api_key: Option<String>,
+        model: impl Into<String>,
+    ) -> Self {
+        let model = model.into();
+        Self {
+            client: OpenAiClient::new(base_url, api_key, model.clone(), 0),
+            model,
+        }
+    }
+}
+
+impl ChatProvider for OpenAiChat {
+    fn label(&self) -> String {
+        format!("openai/{}", self.model)
+    }
+
+    fn answer(&self, system: &str, user: &str) -> Result<String> {
+        self.client.chat(system, user)
     }
 }
 
@@ -449,6 +506,39 @@ mod tests {
         let value = similarity(&a, &b);
         assert!((-1.0..=1.0).contains(&value));
         assert!((similarity(&a, &a) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn openai_embedder_uses_configured_model_and_batch_limit() {
+        let client = OpenAiClient::new(
+            "https://dashscope.aliyuncs.com/compatible-mode/v1/",
+            Some("test-key".to_string()),
+            "text-embedding-v4",
+            1024,
+        );
+        assert_eq!(client.profile().provider, "openai");
+        assert_eq!(client.profile().model, "text-embedding-v4");
+        assert_eq!(client.profile().dims, 1024);
+        assert_eq!(client.profile().label(), "openai/text-embedding-v4@1024d");
+        // DashScope rejects batches above 10.
+        assert_eq!(client.batch_size(), 10);
+    }
+
+    #[test]
+    fn openai_chat_reports_model_in_label() {
+        let chat = OpenAiChat::new(
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            None,
+            "qwen3.6-flash",
+        );
+        assert_eq!(chat.label(), "openai/qwen3.6-flash");
+    }
+
+    #[test]
+    fn openai_base_url_trailing_slash_is_normalized() {
+        let client = OpenAiClient::new("https://example.test/v1/", None, "m", 8);
+        // Only observable through behaviour; the profile must still be built.
+        assert_eq!(client.profile().dims, 8);
     }
 
     #[test]

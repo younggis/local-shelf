@@ -353,14 +353,37 @@ pub struct ModelStatus {
 #[tauri::command]
 pub fn get_model_status(state: State<'_, Arc<AppState>>) -> Result<ModelStatus> {
     let settings = state.settings();
-    let client = model_client::provider::OllamaClient::new(settings.ollama_base_url.clone());
     let embedder = model_runtime::build_embedder(&settings);
     let coverage = embed::coverage(&state.db, embedder.as_deref()).ok();
+    let provider = model_runtime::provider_name(&settings).to_string();
+
+    if provider == "openai" {
+        let (base, has_key) = model_runtime::openai_endpoint(&settings)
+            .unwrap_or_else(|| (settings.openai_base_url.clone(), false));
+        return Ok(ModelStatus {
+            embedding_enabled: settings.embedding_enabled,
+            chat_enabled: settings.chat_enabled,
+            provider,
+            reachable: has_key,
+            detail: if has_key {
+                format!("已配置 {base}，点击「测试连接」验证")
+            } else {
+                format!("{base} 缺少 API Key")
+            },
+            models: vec![
+                settings.embedding_model.clone(),
+                settings.chat_model.clone(),
+            ],
+            coverage,
+        });
+    }
+
+    let client = model_client::provider::OllamaClient::new(settings.ollama_base_url.clone());
     match client.health() {
         Ok(models) => Ok(ModelStatus {
             embedding_enabled: settings.embedding_enabled,
             chat_enabled: settings.chat_enabled,
-            provider: "ollama".into(),
+            provider,
             reachable: true,
             detail: format!("已连接，可用模型 {}", models.len()),
             models,
@@ -369,7 +392,7 @@ pub fn get_model_status(state: State<'_, Arc<AppState>>) -> Result<ModelStatus> 
         Err(error) => Ok(ModelStatus {
             embedding_enabled: settings.embedding_enabled,
             chat_enabled: settings.chat_enabled,
-            provider: "ollama".into(),
+            provider,
             reachable: false,
             detail: format!("未连接：{}", error.message()),
             models: Vec::new(),
@@ -437,8 +460,33 @@ pub struct ModelTestResult {
 #[tauri::command]
 pub fn test_model(state: State<'_, Arc<AppState>>) -> Result<ModelTestResult> {
     let settings = state.settings();
-    let client = model_client::provider::OllamaClient::new(settings.ollama_base_url.clone());
-    let models = client.health()?;
+    let provider = model_runtime::provider_name(&settings).to_string();
+
+    let mut models: Vec<String> = Vec::new();
+    if provider == "ollama" {
+        let client = model_client::provider::OllamaClient::new(settings.ollama_base_url.clone());
+        match client.health() {
+            Ok(list) => models = list,
+            Err(error) => {
+                return Ok(ModelTestResult {
+                    reachable: false,
+                    detail: format!("未连接：{}", error.message()),
+                    models,
+                    embedding_ok: false,
+                    embedding_dims: None,
+                    declared_dims: settings.embedding_dims(),
+                    chat_ok: false,
+                })
+            }
+        }
+    } else {
+        // OpenAI-compatible endpoints do not expose a uniform model list; the
+        // probe calls below are the connectivity test.
+        models = vec![
+            settings.embedding_model.clone(),
+            settings.chat_model.clone(),
+        ];
+    }
 
     let mut embedding_ok = false;
     let mut embedding_dims = None;
@@ -470,10 +518,11 @@ pub fn test_model(state: State<'_, Arc<AppState>>) -> Result<ModelTestResult> {
             .unwrap_or(false);
     }
 
-    let detail = if embedding_ok || chat_ok {
-        "模型服务可用".to_string()
-    } else {
-        format!("已连接，检测到 {} 个模型", models.len())
+    let detail = match (embedding_ok, chat_ok) {
+        (true, true) => format!("{provider} 可用：嵌入与对话均通过"),
+        (true, false) => format!("{provider} 嵌入可用，对话未通过"),
+        (false, true) => format!("{provider} 对话可用，嵌入未通过"),
+        (false, false) => format!("{provider} 未启用或未通过探测"),
     };
     Ok(ModelTestResult {
         reachable: true,
@@ -492,6 +541,15 @@ pub fn build_embeddings(state: State<'_, Arc<AppState>>) -> Result<embed::EmbedR
     let Some(embedder) = model_runtime::build_embedder(&settings) else {
         return Err(CoreError::invalid("语义检索未启用"));
     };
+    // Cost/throughput guard for verification runs: cap the number of batches
+    // sent to a paid endpoint without changing the default behaviour.
+    if let Some(batches) = std::env::var("LOCAL_SEARCH_EMBED_MAX_BATCHES")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|value| *value > 0)
+    {
+        return embed::run_once(&state.db, embedder.as_ref(), batches, &state.cancel);
+    }
     embed::drain(
         &state.db,
         embedder.as_ref(),

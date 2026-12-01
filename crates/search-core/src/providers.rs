@@ -49,6 +49,15 @@ pub trait Embedder: Send + Sync {
 
     fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>>;
 
+    /// Maximum number of texts accepted by one request.
+    ///
+    /// OpenAI-compatible endpoints differ widely (DashScope caps at 10, OpenAI
+    /// accepts thousands), so the embedding loop asks the provider instead of
+    /// using a single global constant.
+    fn batch_size(&self) -> usize {
+        16
+    }
+
     fn label(&self) -> String {
         self.profile().label()
     }
