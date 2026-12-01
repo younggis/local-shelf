@@ -65,6 +65,14 @@ jobs:
       - name: Generate fixtures
         run: python scripts/make-fixtures.py
 
+      # tauri-build validates `externalBin` while compiling the desktop crate, so
+      # the sidecar must exist before fmt/clippy/test/build.
+      - name: Build extraction sidecar
+        run: |
+          cargo build -p extract-worker --release --bin extract-worker
+          New-Item -ItemType Directory -Force apps/desktop/src-tauri/binaries | Out-Null
+          Copy-Item target/release/extract-worker.exe apps/desktop/src-tauri/binaries/extract-worker-x86_64-pc-windows-msvc.exe -Force
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
@@ -83,12 +91,6 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm run typecheck
           pnpm run build
-
-      - name: Build extraction sidecar
-        run: |
-          cargo build -p extract-worker --release --bin extract-worker
-          New-Item -ItemType Directory -Force apps/desktop/src-tauri/binaries | Out-Null
-          Copy-Item target/release/extract-worker.exe apps/desktop/src-tauri/binaries/extract-worker-x86_64-pc-windows-msvc.exe -Force
 
       - name: Build NSIS installer
         working-directory: apps/desktop
