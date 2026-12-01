@@ -193,10 +193,10 @@ SMOKE OK
 
 ## 3. Windows CI
 
-仓库 `younggis/local-shelf` 的 `.github/workflows/windows.yml` 在 `windows-latest` 上跑完整流水线，最近一次成功运行：
+仓库 `younggis/local-shelf` 的 `.github/workflows/windows.yml` 在 `windows-latest` 上跑完整流水线，最近的成功运行：
 
-- 运行：<https://github.com/younggis/local-shelf/actions/runs/46689399513>（head `bdb27a1`，结论 **success**）
-- 更早一次同代码成功运行：<https://github.com/younggis/local-shelf/actions/runs/46672438328>（head `096987c`）
+- 含 OpenAI 兼容 Provider 与 119 项测试：<https://github.com/younggis/local-shelf/actions/runs/46702374473>（head `b9c7aa2`，结论 **success**）
+- 同代码基线的另一次成功运行：<https://github.com/younggis/local-shelf/actions/runs/46689399513>（head `bdb27a1`）
 - 步骤全部通过：Rust 1.100.0 安装 → pnpm/Node → Python 夹具 → 原生资源（PDFium + OCR 模型，带缓存）→ 构建 sidecar → `cargo fmt --check` → `cargo clippy -D warnings` → `cargo test --workspace`（119 项）→ `--example smoke` 端到端 → 前端 `vue-tsc` → NSIS 打包（缓存打包器 + 3 次重试）→ 记录哈希 → 上传安装包产物。
 
 期间修复的 CI 问题：
