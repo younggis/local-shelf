@@ -95,7 +95,9 @@ jobs:
       - name: Cache NSIS bundler
         uses: actions/cache@v4
         with:
-          path: ${{ env.LOCALAPPDATA }}\tauri\NSIS
+          # tauri keeps the downloaded NSIS toolchain under the user's local app
+          # data; `~` expands to the runner user's home directory.
+          path: ~/AppData/Local/tauri/NSIS
           key: ${{ runner.os }}-nsis-bundler-v1
 
       - name: Build NSIS installer
