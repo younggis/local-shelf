@@ -45,6 +45,7 @@ export const api = {
   testModel: () => invoke<ModelTestResult>("test_model"),
   ask: (question: string, sourceIds?: number[]) =>
     invoke<Answer>("ask", { request: { question, sourceIds: sourceIds ?? [] } }),
+  cancelAnswer: () => invoke<boolean>("cancel_answer"),
   buildEmbeddings: () => invoke<EmbedReport>("build_embeddings"),
   semanticCoverage: () => invoke<SemanticCoverage>("semantic_coverage"),
   showMainWindow: () => invoke<void>("show_main_window"),

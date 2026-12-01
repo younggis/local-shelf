@@ -16,6 +16,7 @@ const testResult = ref<ModelTestResult | null>(null);
 const embedReport = ref<EmbedReport | null>(null);
 const answer = ref<Answer | null>(null);
 const question = ref("");
+const askToken = ref(0);
 
 watch(
   () => store.bootstrap,
@@ -94,14 +95,29 @@ async function ask() {
   const text = question.value.trim();
   if (!text) return;
   if (draft.value && dirty.value) await save();
+  const token = ++askToken.value;
   asking.value = true;
   answer.value = null;
   try {
-    answer.value = await api.ask(text);
+    const result = await api.ask(text);
+    if (token !== askToken.value) return;
+    answer.value = result;
   } catch (error) {
+    if (token !== askToken.value) return;
     notify(errorMessage(error), "error");
   } finally {
-    asking.value = false;
+    if (token === askToken.value) asking.value = false;
+  }
+}
+
+async function cancelAsk() {
+  askToken.value += 1;
+  asking.value = false;
+  try {
+    await api.cancelAnswer();
+    notify("已取消本次回答", "info");
+  } catch (error) {
+    notify(errorMessage(error), "error");
   }
 }
 
@@ -268,6 +284,7 @@ refreshStatus();
         <button class="btn primary" :disabled="!draft?.chatEnabled || asking" @click="ask">
           {{ asking ? "检索并回答…" : "提问" }}
         </button>
+        <button v-if="asking" class="btn" @click="cancelAsk">取消</button>
       </div>
 
       <p v-if="!draft?.chatEnabled" class="small muted" style="margin-top: 10px">

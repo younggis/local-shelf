@@ -398,6 +398,7 @@ pub fn ask(state: State<'_, Arc<AppState>>, request: AskRequest) -> Result<rag::
             "问答未启用：请先在「模型与问答」中开启并保存",
         ));
     };
+    state.answer_cancel.reset();
     let embedder = model_runtime::build_embedder(&settings);
     let conn = state.db.writer()?;
     let retrieval = SearchRequest {
@@ -406,7 +407,19 @@ pub fn ask(state: State<'_, Arc<AppState>>, request: AskRequest) -> Result<rag::
         mode: Some(SearchMode::Ask),
         ..Default::default()
     };
-    rag::answer(&conn, &retrieval, chat.as_ref(), embedder.as_deref())
+    let answer = rag::answer(&conn, &retrieval, chat.as_ref(), embedder.as_deref())?;
+    // The provider call is not interruptible without streaming; cancellation is
+    // reported to the caller, and the UI drops the late result.
+    if state.answer_cancel.is_cancelled() {
+        return Err(CoreError::cancelled("回答已取消"));
+    }
+    Ok(answer)
+}
+
+#[tauri::command]
+pub fn cancel_answer(state: State<'_, Arc<AppState>>) -> Result<bool> {
+    state.answer_cancel.cancel();
+    Ok(true)
 }
 
 #[derive(Debug, Serialize)]

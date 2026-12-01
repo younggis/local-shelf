@@ -247,6 +247,7 @@ pub fn run() {
             commands::get_model_status,
             commands::test_model,
             commands::ask,
+            commands::cancel_answer,
             commands::build_embeddings,
             commands::semantic_coverage,
             commands::show_main_window,

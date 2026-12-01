@@ -20,6 +20,8 @@ pub struct AppState {
     pub settings: Mutex<Settings>,
     pub paths: AppPaths,
     pub cancel: CancelFlag,
+    /// Cooperative cancellation for an in-flight answer request.
+    pub answer_cancel: CancelFlag,
     /// True while a scan or extraction pipeline is running.
     pub busy: AtomicBool,
     pub last_progress: Mutex<Option<ScanProgress>>,
@@ -49,6 +51,7 @@ impl AppState {
             settings: Mutex::new(settings),
             paths,
             cancel: CancelFlag::new(),
+            answer_cancel: CancelFlag::new(),
             busy: AtomicBool::new(false),
             last_progress: Mutex::new(None),
             rules,
