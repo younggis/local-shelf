@@ -122,6 +122,15 @@ SQLite 的 `unicode61` 会把连续汉字当成一个 token，`报价单` 无法
 - **图片 OCR**：若覆盖该文件的来源全是「整盘且关闭 OCR」，则状态直接落为 `metadata_only`、不入队；任一来源开启 OCR 仍会解析。UI 在来源行提供开关，修改后下次扫描生效。
 - **索引库位置**：默认目录保留 `location.json` 指针；迁移用 `VACUUM INTO` 生成一致性快照（不受 WAL 影响），重启后按指针打开新库。旧目录不自动删除，避免误删。
 
+## 12. 聊天记录导入
+
+- **边界**：产品只读「导出目录」，不连接聊天客户端、不解密加密库、不写回任何客户端数据。首次启动弹窗征得同意（`chat_import_consented`），开关与目录保存在设置里。
+- **存储**：迁移 0003 建 `chat_sources`（平台、账号、导出文件、指纹、消息数）与 `chat_messages`（会话、发送人、时间、类型、正文、去重键），配 `chat_messages_fts`（bigram 词流）与 `chat_messages_trigram`。
+- **解析**：`.txt` 按 `YYYY-MM-DD HH:MM:SS 发送人(id)` 分块；`.jsonl` 为规范化交换格式；`.db` 打开只读副本后按表/列名启发式映射（`StrContent`/`content`/`msg`、`StrTalker`/`talker`、`CreateTime`/`time` 等），列值按 SQLite 动态类型转换，兼容整数 ID 与文本混用。
+- **增量**：文件指纹 = 大小 + 修改时间；未变化则跳过。导入在单事务内替换该来源的旧消息，先清 FTS 再重建。
+- **搜索**：复用 `text::plan_query` 的中文 bigram 方案，`bm25` 排序，支持会话过滤；结果只暴露片段与导出文件路径，点击「定位导出文件」。
+- **未包含**：自动密钥提取与 SQLCipher 解密（研究项）。微信 4.x 的 `Weixin.dll` 静态链接 SQLCipher，无 CNG PBKDF2 导入，需按版本定位 KDF 后再接入本导入管道。
+
 ## 9. 进程与资源
 
 - `extract-worker.exe` 常驻，按通道复用；请求超时（150 秒）或进程退出时杀掉并重建，文件回退到进程内引擎，因此单个坏文件不会卡住队列。

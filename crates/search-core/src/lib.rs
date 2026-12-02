@@ -1,6 +1,7 @@
 //! Platform-independent search core: source rules, scanning orchestration,
 //! SQLite storage, Chinese-aware retrieval and job scheduling.
 
+pub mod chat;
 pub mod db;
 pub mod discover;
 pub mod embed;

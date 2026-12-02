@@ -27,12 +27,58 @@ pub struct StorageCheck {
     pub path: String,
 }
 
-const MIGRATIONS: &[(&str, i64)] = &[("0001_initial", 1), ("0002_volume_sources", 2)];
+const MIGRATIONS: &[(&str, i64)] = &[
+    ("0001_initial", 1),
+    ("0002_volume_sources", 2),
+    ("0003_chat_import", 3),
+];
 
 /// Whole-volume sources: an allowlist flag plus a per-source OCR toggle.
 const SCHEMA_V2: &str = r#"
 ALTER TABLE sources ADD COLUMN whole_drive INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sources ADD COLUMN ocr_images INTEGER NOT NULL DEFAULT 1;
+"#;
+
+/// Imported chat history: one row per export file and one row per message.
+const SCHEMA_V3: &str = r#"
+CREATE TABLE chat_sources (
+    id              INTEGER PRIMARY KEY,
+    platform        TEXT NOT NULL,
+    account         TEXT NOT NULL DEFAULT '',
+    export_path     TEXT NOT NULL,
+    fingerprint     TEXT NOT NULL DEFAULT '',
+    message_count   INTEGER NOT NULL DEFAULT 0,
+    imported_at     TEXT,
+    UNIQUE(platform, account, export_path)
+);
+
+CREATE TABLE chat_messages (
+    id                 INTEGER PRIMARY KEY,
+    source_id          INTEGER NOT NULL REFERENCES chat_sources(id) ON DELETE CASCADE,
+    conversation_id    TEXT NOT NULL,
+    conversation_name  TEXT,
+    sender_id          TEXT,
+    sender_name        TEXT,
+    sent_at            INTEGER,
+    kind               TEXT NOT NULL,
+    text               TEXT NOT NULL,
+    extra              TEXT,
+    msg_uid            TEXT,
+    UNIQUE(source_id, msg_uid)
+);
+
+CREATE INDEX idx_chat_messages_conv ON chat_messages(conversation_id, sent_at);
+CREATE INDEX idx_chat_messages_time ON chat_messages(sent_at);
+
+CREATE VIRTUAL TABLE chat_messages_fts USING fts5(
+    text,
+    tokenize = 'unicode61 remove_diacritics 0'
+);
+
+CREATE VIRTUAL TABLE chat_messages_trigram USING fts5(
+    text,
+    tokenize = 'trigram'
+);
 "#;
 
 const SCHEMA_V1: &str = r#"
@@ -313,6 +359,8 @@ impl Database {
                 tx.execute_batch(SCHEMA_V1)?;
             } else if *version == 2 {
                 tx.execute_batch(SCHEMA_V2)?;
+            } else if *version == 3 {
+                tx.execute_batch(SCHEMA_V3)?;
             }
             tx.execute(
                 "INSERT INTO schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",

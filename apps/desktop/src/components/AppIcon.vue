@@ -14,7 +14,11 @@ defineProps<{ name: string; size?: number }>();
     stroke-linejoin="round"
     aria-hidden="true"
   >
-    <template v-if="name === 'search'">
+    <template v-if="name === 'message'">
+      <path d="M21 12a8 8 0 0 1-8 8H8l-4 3v-4.6A8 8 0 1 1 21 12Z" />
+      <path d="M8.5 11h.01M12 11h.01M15.5 11h.01" />
+    </template>
+    <template v-else-if="name === 'search'">
       <circle cx="11" cy="11" r="7" />
       <path d="m20 20-3.4-3.4" />
     </template>

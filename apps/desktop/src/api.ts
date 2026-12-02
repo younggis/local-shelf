@@ -4,7 +4,10 @@ import type {
   Answer,
   Bootstrap,
   CoreErrorPayload,
+  ChatSearchPage,
+  ChatStatus,
   DataDirInfo,
+  ImportReport,
   EmbedReport,
   IndexStatus,
   ModelStatus,
@@ -33,6 +36,19 @@ export const api = {
     invoke<boolean>("set_source_ocr", { id, enabled }),
   dataDir: () => invoke<DataDirInfo>("get_data_dir"),
   moveIndexDir: (target: string) => invoke<string>("move_index_dir", { target }),
+  chatStatus: () => invoke<ChatStatus>("chat_status"),
+  importChat: () => invoke<ImportReport>("import_chat"),
+  searchChat: (request: {
+    q: string;
+    conversation?: string | null;
+    sourceId?: number | null;
+    limit?: number;
+    offset?: number;
+  }) => invoke<ChatSearchPage>("search_chat", { request }),
+  removeChatSource: (id: number) => invoke<void>("remove_chat_source", { id }),
+  revealChatSource: (id: number) => invoke<void>("reveal_chat_source", { id }),
+  setChatImport: (consented: boolean, enabled: boolean, dir?: string) =>
+    invoke<void>("set_chat_import", { consented, enabled, dir: dir ?? null }),
   removeSource: (id: number) => invoke<void>("remove_source", { id }),
   requestScan: (sourceIds?: number[]) =>
     invoke<boolean>("request_scan", { sourceIds: sourceIds ?? null }),

@@ -46,6 +46,52 @@ export interface DataDirInfo {
   dbBytes: number;
 }
 
+export interface ChatSource {
+  id: number;
+  platform: string;
+  account: string;
+  exportPath: string;
+  messageCount: number;
+  importedAt: string | null;
+}
+
+export interface ChatHit {
+  messageId: number;
+  sourceId: number;
+  platform: string;
+  exportPath: string;
+  conversationId: string;
+  conversationName: string | null;
+  senderName: string | null;
+  sentAt: number | null;
+  kind: string;
+  snippet: string;
+}
+
+export interface ChatSearchPage {
+  hits: ChatHit[];
+  totalHits: number;
+  tookMs: number;
+}
+
+export interface ChatStatus {
+  exportDir: string;
+  enabled: boolean;
+  consented: boolean;
+  messageCount: number;
+  sources: ChatSource[];
+}
+
+export interface ImportReport {
+  filesSeen: number;
+  filesImported: number;
+  filesSkipped: number;
+  messages: number;
+  failed: number;
+  tookMs: number;
+  details: string[];
+}
+
 export interface HitSource {
   id: number;
   label: string;
@@ -165,6 +211,9 @@ export interface Settings {
   chatModel: string;
   embeddingDims: number;
   autoScanDrives: boolean;
+  chatImportConsented: boolean;
+  chatImportEnabled: boolean;
+  chatImportDir: string;
   maxFileBytes: number;
 }
 

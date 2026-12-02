@@ -285,6 +285,109 @@ pub fn move_index_dir(state: State<'_, Arc<AppState>>, target: String) -> Result
     Ok(target.display().to_string())
 }
 
+fn chat_export_dir(state: &AppState) -> std::path::PathBuf {
+    let settings = state.settings();
+    let configured = settings.chat_import_dir.trim();
+    if configured.is_empty() {
+        search_core::chat::default_export_dir(&state.paths.data_dir)
+    } else {
+        std::path::PathBuf::from(configured)
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatStatus {
+    pub export_dir: String,
+    pub enabled: bool,
+    pub consented: bool,
+    pub message_count: i64,
+    pub sources: Vec<search_core::chat::ChatSource>,
+}
+
+#[tauri::command]
+pub fn chat_status(state: State<'_, Arc<AppState>>) -> Result<ChatStatus> {
+    let settings = state.settings();
+    let export_dir = chat_export_dir(&state);
+    let _ = std::fs::create_dir_all(&export_dir);
+    let conn = state.db.reader()?;
+    let sources = search_core::chat::list_sources(&conn)?;
+    let message_count: i64 =
+        conn.query_row("SELECT count(*) FROM chat_messages", [], |row| row.get(0))?;
+    Ok(ChatStatus {
+        export_dir: export_dir.display().to_string(),
+        enabled: settings.chat_import_enabled,
+        consented: settings.chat_import_consented,
+        message_count,
+        sources,
+    })
+}
+
+#[tauri::command]
+pub fn import_chat(state: State<'_, Arc<AppState>>) -> Result<search_core::chat::ImportReport> {
+    let settings = state.settings();
+    if !settings.chat_import_enabled {
+        return Err(CoreError::invalid("聊天记录导入未启用"));
+    }
+    let dir = chat_export_dir(&state);
+    std::fs::create_dir_all(&dir)?;
+    search_core::chat::import_dir(&state.db, &dir, &state.cancel)
+}
+
+#[tauri::command]
+pub fn search_chat(
+    state: State<'_, Arc<AppState>>,
+    request: search_core::chat::ChatSearchRequest,
+) -> Result<search_core::chat::ChatSearchPage> {
+    let conn = state.db.reader()?;
+    search_core::chat::search(&conn, &request)
+}
+
+#[tauri::command]
+pub fn remove_chat_source(state: State<'_, Arc<AppState>>, id: i64) -> Result<()> {
+    let mut conn = state.db.writer()?;
+    let tx = conn.transaction()?;
+    search_core::chat::remove_source(&tx, id)?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reveal_chat_source(state: State<'_, Arc<AppState>>, id: i64) -> Result<()> {
+    let path: String = {
+        let conn = state.db.reader()?;
+        conn.query_row(
+            "SELECT export_path FROM chat_sources WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )?
+    };
+    state.platform.reveal_file(Path::new(&path))
+}
+
+#[tauri::command]
+pub fn set_chat_import(
+    state: State<'_, Arc<AppState>>,
+    consented: bool,
+    enabled: bool,
+    dir: Option<String>,
+) -> Result<()> {
+    let mut settings = state.settings();
+    settings.chat_import_consented = consented;
+    settings.chat_import_enabled = enabled;
+    if let Some(dir) = dir {
+        settings.chat_import_dir = dir;
+    }
+    {
+        let conn = state.db.writer()?;
+        db::settings::save(&conn, &settings)?;
+    }
+    if let Ok(mut guard) = state.settings.lock() {
+        *guard = settings;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn request_scan(
     app: AppHandle,

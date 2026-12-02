@@ -18,7 +18,7 @@
 
 ## 2. 自动化测试
 
-`cargo test --workspace`：**122 个测试全部通过**（0 失败、0 忽略）。
+`cargo test --workspace`：**124 个测试全部通过**（0 失败、0 忽略）。
 
 | 测试集 | 数量 | 覆盖内容 |
 | --- | --- | --- |
@@ -159,6 +159,21 @@ cargo run -p search-core --example search_bench -- --db target/bench-db/index.db
 
 调优过程：把 `chunks→file_paths` 的二次 `IN (...)` 查询改为单条 JOIN（46 个 id 的查询原来要 40 ms，因为规划器退化成路径表扫描）；候选上限 800/1200 降为 300；对原始命中数超过 4,000 的歧义查询（如 `5G`）跳过 BM25 排序、改为流式取前 N 条（加 `ORDER BY` 反而会先排序整个命中集，实测从 970 ms 降到 17 ms）。规划书目标是 20 万片段 P95 ≤350 ms，当前 11.5 万片段 p95 29 ms，余量充足。
 
+### 聊天记录导入（A 阶段，无自动解密）
+
+范围：程序不自解密微信/QQ 的加密库，只读取用户放进导出目录的文件；首次启动弹窗征得同意。
+
+| 项 | 结果 |
+| --- | --- |
+| 首启弹窗 | 「是否导入聊天记录？」→「导入聊天记录 / 暂不导入」；选择后写入设置，可在「聊天记录」页重新开启 |
+| 导出目录 | 默认 `<数据目录>\chat-export`，可另选 |
+| 支持格式 | QQ 消息管理器 `.txt`、企业微信/通用文本、解密 `.db` 副本（按表名/列名启发式识别）、`.jsonl` |
+| UI 实测 | 放入 2 个样例文件（QQ txt + 解密 SQLite）→「立即导入」返回「导入 2 个文件、4 条消息；跳过 0，失败 0」 |
+| 搜索实测 | 搜「报价单」→ 1 条、6 ms，显示平台 qq、发送人「张三」、片段与「定位导出文件」 |
+| 单元/集成测试 | `crates/search-core/tests/chat.rs`：文本与解密库导入、会话过滤、jsonl 往返、重复导入跳过、移除来源清空索引 |
+
+未包含：自动从内存取密钥解密微信 4.x / QQNT 9.9（属研究项 B，二进制为静态 SQLCipher，需按版本定位 KDF，见对话记录）。微信聊天正文目前只能通过第三方工具产出的解密副本进入本流程。
+
 ### 整机默认扫描实测（C/D/E/F/G）
 
 默认开启「自动扫描所有固定磁盘」后，启动即登记 5 个整盘来源，手动触发一次扫描：
@@ -239,7 +254,7 @@ SMOKE OK
 
 - 含 OpenAI 兼容 Provider 与 119 项测试：<https://github.com/younggis/local-shelf/actions/runs/46702374473>（head `b9c7aa2`，结论 **success**）
 - 同代码基线的另一次成功运行：<https://github.com/younggis/local-shelf/actions/runs/46689399513>（head `bdb27a1`）
-- 步骤全部通过：Rust 1.100.0 安装 → pnpm/Node → Python 夹具 → 原生资源（PDFium + OCR 模型，带缓存）→ 构建 sidecar → `cargo fmt --check` → `cargo clippy -D warnings` → `cargo test --workspace`（122 项）→ `--example smoke` 端到端 → 前端 `vue-tsc` → NSIS 打包（缓存打包器 + 3 次重试）→ 记录哈希 → 上传安装包产物。
+- 步骤全部通过：Rust 1.100.0 安装 → pnpm/Node → Python 夹具 → 原生资源（PDFium + OCR 模型，带缓存）→ 构建 sidecar → `cargo fmt --check` → `cargo clippy -D warnings` → `cargo test --workspace`（124 项）→ `--example smoke` 端到端 → 前端 `vue-tsc` → NSIS 打包（缓存打包器 + 3 次重试）→ 记录哈希 → 上传安装包产物。
 
 期间修复的 CI 问题：
 

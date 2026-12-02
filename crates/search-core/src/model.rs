@@ -583,6 +583,15 @@ pub struct Settings {
     /// Register every fixed drive as a whole-volume source on discovery.
     #[serde(default = "default_true")]
     pub auto_scan_drives: bool,
+    /// Whether the user allowed importing chat exports (asked once at startup).
+    #[serde(default)]
+    pub chat_import_consented: bool,
+    /// Import chat history from the export directory on every pipeline run.
+    #[serde(default)]
+    pub chat_import_enabled: bool,
+    /// Where chat exports live; empty means `<data dir>/chat-export`.
+    #[serde(default)]
+    pub chat_import_dir: String,
     pub max_file_bytes: i64,
 }
 
@@ -618,6 +627,9 @@ impl Default for Settings {
             chat_model: "qwen2.5:7b".to_string(),
             embedding_dims: default_embedding_dims(),
             auto_scan_drives: true,
+            chat_import_consented: false,
+            chat_import_enabled: false,
+            chat_import_dir: String::new(),
             max_file_bytes: 256 * 1024 * 1024,
         }
     }
