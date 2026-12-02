@@ -45,6 +45,9 @@ pub enum SourceKind {
     MigrationCandidate,
     /// A directory added by the user through the folder picker.
     Manual,
+    /// A whole volume (or an arbitrary root) scanned with a document/image
+    /// allowlist; non-matching entries are not indexed at all.
+    Volume,
 }
 
 impl SourceKind {
@@ -54,6 +57,7 @@ impl SourceKind {
             Self::AppRule => "app_rule",
             Self::MigrationCandidate => "migration_candidate",
             Self::Manual => "manual",
+            Self::Volume => "volume",
         }
     }
 
@@ -62,6 +66,7 @@ impl SourceKind {
             "known_folder" => Self::KnownFolder,
             "app_rule" => Self::AppRule,
             "manual" => Self::Manual,
+            "volume" => Self::Volume,
             _ => Self::MigrationCandidate,
         }
     }
@@ -116,6 +121,12 @@ pub struct DiscoveredSource {
     pub display_path: String,
     pub confidence: Confidence,
     pub evidence: Vec<String>,
+    /// Index only documents and images under this root; everything else is
+    /// skipped before it can create a row.
+    pub whole_drive: bool,
+    /// Whether images under this source go to OCR. Whole-drive sources default
+    /// to name-only indexing to keep a first full-disk pass bounded.
+    pub ocr_images: bool,
 }
 
 impl DiscoveredSource {
@@ -138,7 +149,17 @@ impl DiscoveredSource {
             display_path,
             confidence: Confidence::Candidate,
             evidence: Vec::new(),
+            whole_drive: false,
+            ocr_images: true,
         }
+    }
+
+    /// Mark this source as a whole-volume scan limited to documents and images.
+    pub fn volume(mut self, ocr_images: bool) -> Self {
+        self.kind = SourceKind::Volume;
+        self.whole_drive = true;
+        self.ocr_images = ocr_images;
+        self
     }
 
     pub fn with_app(mut self, app_id: impl Into<String>) -> Self {
@@ -186,6 +207,10 @@ pub struct Source {
     pub last_success_scan: Option<String>,
     pub file_count: i64,
     pub doc_count: i64,
+    /// Only documents and images are indexed under this root.
+    pub whole_drive: bool,
+    /// Images under this source are OCR'd (whole-drive sources default off).
+    pub ocr_images: bool,
 }
 
 /// Metadata read from the filesystem for one candidate file.

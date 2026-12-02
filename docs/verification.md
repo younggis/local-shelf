@@ -18,12 +18,12 @@
 
 ## 2. 自动化测试
 
-`cargo test --workspace`：**119 个测试全部通过**（0 失败、0 忽略）。
+`cargo test --workspace`：**121 个测试全部通过**（0 失败、0 忽略）。
 
 | 测试集 | 数量 | 覆盖内容 |
 | --- | --- | --- |
 | search-core 单元测试 | 45 | 中文分词/trigram/数字归一化/FTS 转义、路径键、调度补做、游标排序、规则发现、迁移与 FTS 自检、向量编解码/校验/RRF、设置兼容性 |
-| search-core 集成 `pipeline` | 10 | 发现→登记→扫描→入队→解析→搜索→打开；覆盖/移动/删除/取消/停用来源/失败遍历/扩展前缀根 |
+| search-core 集成 `pipeline` | 12 | 发现→登记→扫描→入队→解析→搜索→打开；覆盖/移动/删除/取消/停用来源/失败遍历/扩展前缀根 |
 | search-core 集成 `semantic` | 8 | 混合检索补齐关键词未命中、无向量时降级、维度不一致拒绝、引用校验、无证据回答、停用来源隔离、取消、覆盖率 |
 | extract-worker 单元测试 | 31 | 编码回退、CSV 引号、DOCX 表格、PPTX 幻灯片、XLSX 数字、分块、格式识别、CTC 解码、阅读顺序 |
 | extract-worker `pdf_native` | 5 | 真实 PDFium 载入、页面文本、扫描页标记、损坏 PDF、引擎就绪 |
@@ -159,6 +159,35 @@ cargo run -p search-core --example search_bench -- --db target/bench-db/index.db
 
 调优过程：把 `chunks→file_paths` 的二次 `IN (...)` 查询改为单条 JOIN（46 个 id 的查询原来要 40 ms，因为规划器退化成路径表扫描）；候选上限 800/1200 降为 300；对原始命中数超过 4,000 的歧义查询（如 `5G`）跳过 BM25 排序、改为流式取前 N 条（加 `ORDER BY` 反而会先排序整个命中集，实测从 970 ms 降到 17 ms）。规划书目标是 20 万片段 P95 ≤350 ms，当前 11.5 万片段 p95 29 ms，余量充足。
 
+### 整盘来源（文档 + 图片）实测
+
+新增「整盘」来源类型：只登记白名单内的文档与图片，其余文件不建行；图片 OCR 可按来源开关，整盘默认关闭。
+
+隔离测试库对 D 盘实跑（`--volume --metadata-only --keep-data`）：
+
+```
+scan #1 state=Completed processed=45630 discovered=45630 errors=0 complete=true queued=23622 in 54763 ms
+query "xlsx": 300 hits (16 ms)
+文件 45,630（jpg 16,687 / md 15,757 / png 4,439 / txt 2,620 / xlsx 2,211 / docx 1,116 / pdf 576）
+状态 metadata_only 22,008（全部为图片，未 OCR）· pending_extract 23,622（文档）
+索引库（纯元数据）96.6 MB
+```
+
+与原始遍历统计（50,252 个文档+图片）的差额 4,622 正好是 `Program Files` 下的文件——新增排除规则生效。排除目录包括 `Windows`、`WinSxS`、`AppData`、`Program Files*`、`ProgramData`、`Recovery`、`PerfLogs`、`node_modules`、`.git`、包缓存等。
+
+单元/集成覆盖：`volume_source_keeps_only_documents_and_images`（exe/log 不建行、图片 `metadata_only`、只有文本入队）与 `volume_source_with_ocr_sends_images_to_the_queue`（开启 OCR 后图片状态为 `pending_extract` 并入队）。
+
+### 索引库位置迁移
+
+`move_index_dir` 用 `VACUUM INTO` 生成一致性快照，再把新路径写入默认目录的 `location.json`，重启后生效。实测：
+
+```
+moved to E:\LocalSearchData\index.db (2310.3 MB); pointer written
+INFO localsearch_desktop_lib: starting local search data_dir=E:\LocalSearchData
+```
+
+确认 `get_data_dir` 与启动日志都指向新位置后已回退到默认目录并删除副本；界面入口在「更新与索引 → 索引库位置」。
+
 ### 5 万文件元数据基准（固定目录夹具）
 
 ```
@@ -197,7 +226,7 @@ SMOKE OK
 
 - 含 OpenAI 兼容 Provider 与 119 项测试：<https://github.com/younggis/local-shelf/actions/runs/46702374473>（head `b9c7aa2`，结论 **success**）
 - 同代码基线的另一次成功运行：<https://github.com/younggis/local-shelf/actions/runs/46689399513>（head `bdb27a1`）
-- 步骤全部通过：Rust 1.100.0 安装 → pnpm/Node → Python 夹具 → 原生资源（PDFium + OCR 模型，带缓存）→ 构建 sidecar → `cargo fmt --check` → `cargo clippy -D warnings` → `cargo test --workspace`（119 项）→ `--example smoke` 端到端 → 前端 `vue-tsc` → NSIS 打包（缓存打包器 + 3 次重试）→ 记录哈希 → 上传安装包产物。
+- 步骤全部通过：Rust 1.100.0 安装 → pnpm/Node → Python 夹具 → 原生资源（PDFium + OCR 模型，带缓存）→ 构建 sidecar → `cargo fmt --check` → `cargo clippy -D warnings` → `cargo test --workspace`（121 项）→ `--example smoke` 端到端 → 前端 `vue-tsc` → NSIS 打包（缓存打包器 + 3 次重试）→ 记录哈希 → 上传安装包产物。
 
 期间修复的 CI 问题：
 

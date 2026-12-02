@@ -33,6 +33,10 @@ struct Args {
     open: bool,
     keep_data: bool,
     metadata_only: bool,
+    /// Register the root as a whole-volume source (documents and images only).
+    volume: bool,
+    /// OCR images under a volume source (default off).
+    ocr: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -42,6 +46,8 @@ fn parse_args() -> Result<Args, String> {
     let mut open = false;
     let mut keep_data = false;
     let mut metadata_only = false;
+    let mut volume = false;
+    let mut ocr = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -51,6 +57,8 @@ fn parse_args() -> Result<Args, String> {
             "--open" => open = true,
             "--keep-data" => keep_data = true,
             "--metadata-only" => metadata_only = true,
+            "--volume" => volume = true,
+            "--ocr" => ocr = true,
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -61,6 +69,8 @@ fn parse_args() -> Result<Args, String> {
         open,
         keep_data,
         metadata_only,
+        volume,
+        ocr,
     })
 }
 
@@ -117,10 +127,16 @@ fn run() -> Result<(), String> {
     );
 
     // Register the fixture root as a manual source so the run is deterministic.
-    let fixture =
+    let fixture = if args.volume {
+        DiscoveredSource::new("manual.smoke", 1, "整盘冒烟", SourceKind::Volume, &root)
+            .verified()
+            .with_evidence("smoke harness volume")
+            .volume(args.ocr)
+    } else {
         DiscoveredSource::new("manual.smoke", 1, "冒烟测试目录", SourceKind::Manual, &root)
             .verified()
-            .with_evidence("smoke harness");
+            .with_evidence("smoke harness")
+    };
     scan::register_sources(&db, &[fixture]).map_err(|error| error.to_string())?;
 
     let cancel = CancelFlag::new();

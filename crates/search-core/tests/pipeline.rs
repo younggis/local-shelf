@@ -467,6 +467,111 @@ fn extended_prefix_source_root_still_links_files() {
 }
 
 #[test]
+fn volume_source_keeps_only_documents_and_images() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().to_path_buf();
+    std::fs::create_dir_all(root.join("docs")).expect("docs");
+    std::fs::write(
+        root.join("docs").join("report.txt"),
+        "报价单正文".as_bytes(),
+    )
+    .expect("txt");
+    std::fs::write(root.join("docs").join("setup.exe"), b"MZ").expect("exe");
+    std::fs::write(root.join("docs").join("debug.log"), b"noise").expect("log");
+    std::fs::write(root.join("docs").join("shot.png"), b"\x89PNG\r\n\x1a\n").expect("png");
+
+    let db = Database::open(root.join("index.db")).expect("db");
+    let source = search_core::model::DiscoveredSource::new(
+        "manual.volume",
+        1,
+        "整盘测试",
+        search_core::model::SourceKind::Volume,
+        &root,
+    )
+    .verified()
+    .volume(false);
+    scan::register_sources(&db, &[source]).expect("register");
+
+    let platform = StdFsPlatform::default();
+    let outcome = run_scan(&db, &platform);
+    assert!(outcome.complete);
+
+    let conn = db.writer().expect("writer");
+    let mut stmt = conn
+        .prepare("SELECT name, state FROM file_paths WHERE deleted_at IS NULL ORDER BY name")
+        .expect("stmt");
+    let rows: Vec<(String, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("rows")
+        .filter_map(|row| row.ok())
+        .collect();
+    let names: Vec<&str> = rows.iter().map(|(name, _)| name.as_str()).collect();
+    assert!(names.contains(&"report.txt"), "{names:?}");
+    assert!(names.contains(&"shot.png"), "{names:?}");
+    assert!(
+        !names
+            .iter()
+            .any(|name| name.ends_with(".exe") || name.ends_with(".log")),
+        "non-document files must not create rows: {names:?}"
+    );
+
+    let shot_state = rows
+        .iter()
+        .find(|(name, _)| name == "shot.png")
+        .map(|(_, state)| state.as_str());
+    assert_eq!(shot_state, Some("metadata_only"));
+    let queued: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM jobs WHERE state = 'queued'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("jobs");
+    assert_eq!(queued, 1, "only the text file needs extraction");
+}
+
+#[test]
+fn volume_source_with_ocr_sends_images_to_the_queue() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().to_path_buf();
+    std::fs::write(root.join("shot.png"), b"\x89PNG\r\n\x1a\n").expect("png");
+
+    let db = Database::open(root.join("index.db")).expect("db");
+    let source = search_core::model::DiscoveredSource::new(
+        "manual.volume",
+        1,
+        "整盘 OCR",
+        search_core::model::SourceKind::Volume,
+        &root,
+    )
+    .verified()
+    .volume(true);
+    scan::register_sources(&db, &[source]).expect("register");
+
+    let platform = StdFsPlatform::default();
+    let outcome = run_scan(&db, &platform);
+    assert!(outcome.complete);
+
+    let conn = db.writer().expect("writer");
+    let state: String = conn
+        .query_row(
+            "SELECT state FROM file_paths WHERE name = 'shot.png'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("state");
+    assert_eq!(state, "pending_extract");
+    let queued: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM jobs WHERE state = 'queued'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("jobs");
+    assert_eq!(queued, 1);
+}
+
+#[test]
 fn untracked_directories_are_not_enumerated() {
     // A directory outside every source must never be indexed.
     let (fixture, db) = setup();

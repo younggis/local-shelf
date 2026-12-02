@@ -59,6 +59,7 @@ pub fn upsert_seen(
     meta: &FileMeta,
     scan_id: i64,
     at: &str,
+    skip_extraction: bool,
 ) -> Result<UpsertResult> {
     let path_key = paths::path_key(&meta.path);
     let name = meta.name();
@@ -66,7 +67,13 @@ pub fn upsert_seen(
     let parent = paths::parent_display(&meta.path);
     let parent_key = paths::path_key(std::path::Path::new(&parent));
     let name_key = crate::text::normalize(&name);
-    let state = initial_state(meta, &ext);
+    // Whole-volume sources can opt out of image OCR: the file still gets a name
+    // row, but no extraction job is created.
+    let state = if skip_extraction {
+        FileState::MetadataOnly
+    } else {
+        initial_state(meta, &ext)
+    };
 
     let existing = conn
         .query_row(

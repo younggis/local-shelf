@@ -43,6 +43,7 @@ const kindText: Record<string, string> = {
   app_rule: "应用目录",
   migration_candidate: "迁移盘",
   manual: "手动添加",
+  volume: "整盘",
 };
 
 async function toggle(source: Source) {
@@ -71,6 +72,41 @@ async function addFolder() {
     notify(errorMessage(error), "error");
   } finally {
     adding.value = false;
+  }
+}
+
+async function addVolume() {
+  adding.value = true;
+  try {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: "选择要整盘索引的盘符或目录（只索引文档与图片）",
+    });
+    if (typeof selected === "string") {
+      await api.addSource(selected, undefined, true, false);
+      await refreshBootstrap();
+      notify("已添加整盘来源：只索引文档与图片，图片默认不 OCR", "success");
+    }
+  } catch (error) {
+    notify(errorMessage(error), "error");
+  } finally {
+    adding.value = false;
+  }
+}
+
+async function toggleOcr(source: Source) {
+  try {
+    await api.setSourceOcr(source.id, !source.ocrImages);
+    await refreshBootstrap();
+    notify(
+      source.ocrImages
+        ? "已关闭该来源的图片 OCR；下次扫描生效"
+        : "已开启该来源的图片 OCR；下次扫描生效（图片较多时会持续较久）",
+      "success",
+    );
+  } catch (error) {
+    notify(errorMessage(error), "error");
   }
 }
 
@@ -122,6 +158,10 @@ function shortPath(path: string, limit = 64): string {
           <AppIcon name="plus" :size="14" />
           添加目录
         </button>
+        <button class="btn" :disabled="adding" @click="addVolume">
+          <AppIcon name="plus" :size="14" />
+          添加整盘
+        </button>
       </div>
     </div>
 
@@ -153,6 +193,15 @@ function shortPath(path: string, limit = 64): string {
             </td>
             <td>
               <span class="chip">{{ kindText[source.kind] ?? source.kind }}</span>
+              <div v-if="source.wholeDrive" class="small muted" style="margin-top: 6px">
+                图片 OCR
+                <button
+                  class="switch"
+                  :class="{ on: source.ocrImages }"
+                  :aria-label="source.ocrImages ? '关闭图片 OCR' : '开启图片 OCR'"
+                  @click="toggleOcr(source)"
+                />
+              </div>
             </td>
             <td>
               <span
@@ -182,7 +231,11 @@ function shortPath(path: string, limit = 64): string {
               />
             </td>
             <td>
-              <button v-if="source.kind === 'manual'" class="btn small danger" @click="remove(source)">
+              <button
+                v-if="source.kind === 'manual' || source.kind === 'volume'"
+                class="btn small danger"
+                @click="remove(source)"
+              >
                 移除
               </button>
             </td>

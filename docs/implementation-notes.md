@@ -113,6 +113,14 @@ SQLite 的 `unicode61` 会把连续汉字当成一个 token，`报价单` 无法
 - 单文件解码文本上限 512 KiB、最多 300 个片段，超出标记「已部分索引」；
 - 不再把 `json/xml/log` 与源码文件当正文索引（仅文件名），这类机器生成内容曾在一个文件里产生数万片段、显著拖慢并稀释搜索。
 
+## 11. 整盘来源与索引库位置
+
+- **来源类型**：`SourceKind::Volume` + `whole_drive`/`ocr_images` 两个字段（迁移 0002）。整盘来源在遍历阶段就用 `is_indexable` 过滤，exe/dll/缓存不会产生索引行。
+- **排除目录**：在原有 `Windows`/`AppData`/`node_modules` 等之外，追加 `Program Files*`、`ProgramData`、`Recovery`、`PerfLogs`、`.cargo`、`.gradle`、`.m2`、`.nuget`、`npm-cache`、`.pnpm-store`。实测 D 盘因此少收 4,622 个 `Program Files` 下的帮助文档。
+- **覆盖关系**：扫描顺序改为「非整盘根在前、整盘根在后」，整盘根不会被嵌套根短路；同一文件若同时被整盘根与专用来源覆盖，只要有一个来源允许，就按该来源的策略解析。
+- **图片 OCR**：若覆盖该文件的来源全是「整盘且关闭 OCR」，则状态直接落为 `metadata_only`、不入队；任一来源开启 OCR 仍会解析。UI 在来源行提供开关，修改后下次扫描生效。
+- **索引库位置**：默认目录保留 `location.json` 指针；迁移用 `VACUUM INTO` 生成一致性快照（不受 WAL 影响），重启后按指针打开新库。旧目录不自动删除，避免误删。
+
 ## 9. 进程与资源
 
 - `extract-worker.exe` 常驻，按通道复用；请求超时（150 秒）或进程退出时杀掉并重建，文件回退到进程内引擎，因此单个坏文件不会卡住队列。

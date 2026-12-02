@@ -4,6 +4,7 @@ import type {
   Answer,
   Bootstrap,
   CoreErrorPayload,
+  DataDirInfo,
   EmbedReport,
   IndexStatus,
   ModelStatus,
@@ -24,8 +25,14 @@ export const api = {
   listSources: () => invoke<Source[]>("list_sources"),
   setSourceEnabled: (id: number, enabled: boolean) =>
     invoke<void>("set_source_enabled", { id, enabled }),
-  addSource: (path: string, label?: string) =>
-    invoke<Source>("add_source", { request: { path, label } }),
+  addSource: (path: string, label?: string, wholeDrive = false, ocrImages?: boolean) =>
+    invoke<Source>("add_source", {
+      request: { path, label, wholeDrive, ocrImages },
+    }),
+  setSourceOcr: (id: number, enabled: boolean) =>
+    invoke<boolean>("set_source_ocr", { id, enabled }),
+  dataDir: () => invoke<DataDirInfo>("get_data_dir"),
+  moveIndexDir: (target: string) => invoke<string>("move_index_dir", { target }),
   removeSource: (id: number) => invoke<void>("remove_source", { id }),
   requestScan: (sourceIds?: number[]) =>
     invoke<boolean>("request_scan", { sourceIds: sourceIds ?? null }),

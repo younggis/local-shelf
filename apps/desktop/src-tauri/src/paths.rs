@@ -13,12 +13,37 @@ use search_core::error::{CoreError, Result};
 #[derive(Debug, Clone)]
 pub struct AppPaths {
     pub data_dir: PathBuf,
+    /// Default location under `%LOCALAPPDATA%`; keeps the location pointer and
+    /// the log even when the index itself lives on another drive.
+    pub default_data_dir: PathBuf,
     pub db_path: PathBuf,
     pub native_dir: PathBuf,
     pub resource_dir: PathBuf,
     pub worker_exe: Option<PathBuf>,
     pub ocr_dir: Option<PathBuf>,
     pub log_path: PathBuf,
+}
+
+const LOCATION_FILE: &str = "location.json";
+
+/// Where the index lives, as recorded by a previous "move index" operation.
+fn read_location(default_dir: &std::path::Path) -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(default_dir.join(LOCATION_FILE)).ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let path = parsed.get("dataDir")?.as_str()?.trim().to_string();
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+/// Persist the index location. Written to the default directory so the next
+/// start can find it before the database is opened.
+pub fn write_location(default_dir: &std::path::Path, target: &std::path::Path) -> Result<()> {
+    std::fs::create_dir_all(default_dir)?;
+    let body = serde_json::json!({ "dataDir": target.display().to_string() });
+    std::fs::write(
+        default_dir.join(LOCATION_FILE),
+        serde_json::to_vec_pretty(&body)?,
+    )?;
+    Ok(())
 }
 
 fn dev_resources() -> PathBuf {
@@ -67,10 +92,14 @@ fn pick_worker(app: &AppHandle) -> Option<PathBuf> {
 
 impl AppPaths {
     pub fn resolve(app: &AppHandle) -> Result<Self> {
-        let data_dir = app.path().app_local_data_dir().map_err(|error| {
+        let default_data_dir = app.path().app_local_data_dir().map_err(|error| {
             CoreError::unavailable("cannot resolve the app data directory")
                 .with_detail(error.to_string())
         })?;
+        std::fs::create_dir_all(&default_data_dir)?;
+        // The index may have been moved to another drive; the pointer lives in
+        // the default directory and is read before opening the database.
+        let data_dir = read_location(&default_data_dir).unwrap_or_else(|| default_data_dir.clone());
         std::fs::create_dir_all(&data_dir)?;
         let db_path = data_dir.join("index.db");
         let (resource_dir, native_dir) = pick_native_dir(app);
@@ -84,8 +113,9 @@ impl AppPaths {
             }
         };
         Ok(Self {
-            log_path: data_dir.join("desktop.log"),
+            log_path: default_data_dir.join("desktop.log"),
             data_dir,
+            default_data_dir,
             db_path,
             native_dir,
             resource_dir,

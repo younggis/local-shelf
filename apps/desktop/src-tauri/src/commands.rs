@@ -133,6 +133,12 @@ pub struct AddSourceRequest {
     pub path: String,
     #[serde(default)]
     pub label: Option<String>,
+    /// Index only documents and images under this root.
+    #[serde(default)]
+    pub whole_drive: bool,
+    /// Send images under this root to OCR (whole-drive defaults to false).
+    #[serde(default)]
+    pub ocr_images: Option<bool>,
 }
 
 #[tauri::command]
@@ -156,15 +162,32 @@ pub fn add_source(
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "自定义目录".to_string());
 
-    let discovered = search_core::model::DiscoveredSource::new(
-        "manual.user",
+    let whole_drive = request.whole_drive;
+    let ocr_images = request.ocr_images.unwrap_or(!whole_drive);
+    let mut discovered = search_core::model::DiscoveredSource::new(
+        if whole_drive {
+            "manual.volume"
+        } else {
+            "manual.user"
+        },
         1,
         label,
-        SourceKind::Manual,
+        if whole_drive {
+            SourceKind::Volume
+        } else {
+            SourceKind::Manual
+        },
         canonical.clone(),
     )
     .verified()
-    .with_evidence("user_added");
+    .with_evidence(if whole_drive {
+        "user_added_volume"
+    } else {
+        "user_added"
+    });
+    if whole_drive {
+        discovered = discovered.volume(ocr_images);
+    }
     let id = {
         let conn = state.db.writer()?;
         source_repo::upsert(&conn, &discovered, &db::now())?
@@ -188,7 +211,7 @@ pub fn remove_source(state: State<'_, Arc<AppState>>, id: i64) -> Result<()> {
     let Some(source) = source_repo::get(&conn, id)? else {
         return Err(CoreError::not_found("来源不存在"));
     };
-    if source.kind != SourceKind::Manual {
+    if source.kind != SourceKind::Manual && source.kind != SourceKind::Volume {
         return Err(CoreError::invalid("只能移除手动添加的目录"));
     }
     let tx = conn.transaction()?;
@@ -196,6 +219,70 @@ pub fn remove_source(state: State<'_, Arc<AppState>>, id: i64) -> Result<()> {
     search_core::db::files::soft_delete_orphans(&tx, &db::now())?;
     tx.commit()?;
     Ok(())
+}
+
+/// Toggle image OCR for a whole-drive source; a rescan applies the change.
+#[tauri::command]
+pub fn set_source_ocr(state: State<'_, Arc<AppState>>, id: i64, enabled: bool) -> Result<bool> {
+    let conn = state.db.writer()?;
+    let Some(source) = source_repo::get(&conn, id)? else {
+        return Err(CoreError::not_found("来源不存在"));
+    };
+    if !source.whole_drive {
+        return Err(CoreError::invalid("该来源不是整盘来源"));
+    }
+    source_repo::set_ocr_images(&conn, id, enabled)?;
+    Ok(true)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataDirInfo {
+    pub data_dir: String,
+    pub db_path: String,
+    pub default_dir: String,
+    pub db_bytes: i64,
+}
+
+#[tauri::command]
+pub fn get_data_dir(state: State<'_, Arc<AppState>>) -> Result<DataDirInfo> {
+    let db_bytes = std::fs::metadata(&state.paths.db_path)
+        .map(|meta| meta.len() as i64)
+        .unwrap_or(0);
+    Ok(DataDirInfo {
+        data_dir: state.paths.data_dir.display().to_string(),
+        db_path: state.paths.db_path.display().to_string(),
+        default_dir: state.paths.default_data_dir.display().to_string(),
+        db_bytes,
+    })
+}
+
+/// Move the index to another directory. Uses `VACUUM INTO` for a consistent
+/// snapshot, then records the new location; the move takes effect on restart.
+#[tauri::command]
+pub fn move_index_dir(state: State<'_, Arc<AppState>>, target: String) -> Result<String> {
+    let target = target.trim().to_string();
+    if target.is_empty() {
+        return Err(CoreError::invalid("请选择目标目录"));
+    }
+    let target = std::path::PathBuf::from(target);
+    std::fs::create_dir_all(&target)?;
+    let probe = target.join(".local-search-write-test");
+    std::fs::write(&probe, b"ok")
+        .map_err(|error| CoreError::invalid(format!("目标目录不可写：{error}")))?;
+    let _ = std::fs::remove_file(&probe);
+    let new_db = target.join("index.db");
+    if new_db.exists() {
+        return Err(CoreError::invalid(
+            "目标目录已存在 index.db，请选择一个空目录",
+        ));
+    }
+    {
+        let conn = state.db.writer()?;
+        conn.execute("VACUUM INTO ?1", [new_db.display().to_string()])?;
+    }
+    crate::paths::write_location(&state.paths.default_data_dir, &target)?;
+    Ok(target.display().to_string())
 }
 
 #[tauri::command]

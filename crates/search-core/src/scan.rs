@@ -44,11 +44,30 @@ pub struct ScanOutcome {
 
 const BATCH_SIZE: usize = 400;
 
+/// Per-source indexing policy used while walking and while flushing batches.
+#[derive(Debug, Clone)]
+struct ScanSource {
+    id: i64,
+    root_key: String,
+    display_path: String,
+    label: String,
+    /// Index only documents and images below this root.
+    whole_drive: bool,
+    /// Send images under this root to OCR; whole-drive roots default to false.
+    ocr_images: bool,
+}
+
+impl ScanSource {
+    fn covers(&self, path_key: &str) -> bool {
+        crate::paths::is_within(path_key, &self.root_key)
+    }
+}
+
 /// Write one batch of observed metadata and queue body extraction.
 fn flush_batch(
     db: &Database,
     batch: &mut Vec<FileMeta>,
-    covering: &[(i64, String)],
+    covering: &[ScanSource],
     scan_id: i64,
 ) -> CoreResult<(i64, i64, i64)> {
     if batch.is_empty() {
@@ -62,15 +81,26 @@ fn flush_batch(
     let seen = batch.len() as i64;
 
     for meta in batch.drain(..) {
-        let outcome = file_repo::upsert_seen(&tx, &meta, scan_id, &at)?;
+        let path_key = crate::paths::path_key(&meta.path);
+        let matched: Vec<&ScanSource> = covering
+            .iter()
+            .filter(|source| source.covers(&path_key))
+            .collect();
+        // Whole-drive roots index images by name by default: a first full-disk
+        // pass must not put every screenshot in the OCR queue. A nested source
+        // that does want OCR (Pictures, a chat image dir) keeps the file parsed.
+        let skip_extraction = crate::formats::is_image(&meta.ext())
+            && !matched.is_empty()
+            && matched
+                .iter()
+                .all(|source| source.whole_drive && !source.ocr_images);
+
+        let outcome = file_repo::upsert_seen(&tx, &meta, scan_id, &at, skip_extraction)?;
         if outcome.is_new {
             discovered += 1;
         }
-        let path_key = crate::paths::path_key(&meta.path);
-        for (source_id, root_key) in covering {
-            if crate::paths::is_within(&path_key, root_key) {
-                file_repo::link_source(&tx, outcome.path_id, *source_id, scan_id)?;
-            }
+        for source in matched {
+            file_repo::link_source(&tx, outcome.path_id, source.id, scan_id)?;
         }
         if outcome.needs_extraction && (outcome.is_new || outcome.changed) {
             let ext = meta.ext();
@@ -147,34 +177,41 @@ pub fn run(
     let mut complete_map: HashMap<i64, bool> =
         sources.iter().map(|source| (source.id, true)).collect();
 
-    // Shortest roots first so a nested root reuses the covering walk.
-    let mut ordered: Vec<(i64, String, String, String)> = sources
+    // Shortest roots first so a nested root reuses the covering walk; whole-drive
+    // roots go last so their allowlist never hides a dedicated source.
+    let mut ordered: Vec<ScanSource> = sources
         .iter()
-        .map(|source| {
-            (
-                source.id,
-                source.root_key.clone(),
-                source.display_path.clone(),
-                source.label.clone(),
-            )
+        .map(|source| ScanSource {
+            id: source.id,
+            root_key: source.root_key.clone(),
+            display_path: source.display_path.clone(),
+            label: source.label.clone(),
+            whole_drive: source.whole_drive,
+            ocr_images: source.ocr_images,
         })
         .collect();
-    ordered.sort_by_key(|(_, root_key, _, _)| root_key.len());
+    ordered.sort_by_key(|source| (source.whole_drive, source.root_key.len()));
 
-    let covering: Vec<(i64, String)> = ordered
-        .iter()
-        .map(|(id, root_key, _, _)| (*id, root_key.clone()))
-        .collect();
+    let covering: Vec<ScanSource> = ordered.clone();
 
     let mut covered: Vec<String> = Vec::new();
-    for (source_id, root_key, display_path, label) in &ordered {
+    for source in &ordered {
+        let (source_id, root_key, display_path, label) = (
+            &source.id,
+            &source.root_key,
+            &source.display_path,
+            &source.label,
+        );
         if cancel.is_cancelled() {
             cancelled = true;
             break;
         }
-        if covered
-            .iter()
-            .any(|root| crate::paths::is_within(root_key, root))
+        // A whole-drive root must always be walked, even when a shorter root was
+        // already visited (the reverse nesting cannot happen in practice).
+        if !source.whole_drive
+            && covered
+                .iter()
+                .any(|root| crate::paths::is_within(root_key, root))
         {
             continue;
         }
@@ -189,9 +226,15 @@ pub fn run(
         let mut batch: Vec<FileMeta> = Vec::new();
         let mut flush_error: Option<CoreError> = None;
         let mut seen_here = 0i64;
+        let whole_drive = source.whole_drive;
 
         let root_complete = {
             let mut visitor = |meta: FileMeta| -> Result<WalkControl> {
+                // Whole-volume roots only keep documents and images; skipping
+                // here means exe/dll/cache entries never create an index row.
+                if whole_drive && !crate::formats::is_indexable(&meta.ext()) {
+                    return Ok(WalkControl::Continue);
+                }
                 batch.push(meta);
                 seen_here += 1;
                 if batch.len() >= BATCH_SIZE {
@@ -234,9 +277,9 @@ pub fn run(
         };
 
         // A failed walk invalidates deletion for every source it covered.
-        for (other_id, other_root, _, _) in &ordered {
-            if crate::paths::is_within(other_root, root_key) {
-                let entry = complete_map.entry(*other_id).or_insert(true);
+        for other in &ordered {
+            if crate::paths::is_within(&other.root_key, root_key) {
+                let entry = complete_map.entry(other.id).or_insert(true);
                 *entry = *entry && root_complete;
             }
         }

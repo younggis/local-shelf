@@ -32,7 +32,7 @@ pub fn upsert(conn: &Connection, source: &DiscoveredSource, scan_time: &str) -> 
                 "UPDATE sources
                     SET rule_id = ?2, rule_version = ?3, label = ?4, kind = ?5,
                         app_ids = ?6, display_path = ?7, confidence = ?8,
-                        evidence = ?9, updated_at = ?10
+                        evidence = ?9, whole_drive = ?10, updated_at = ?11
                   WHERE id = ?1",
                 params![
                     id,
@@ -44,6 +44,7 @@ pub fn upsert(conn: &Connection, source: &DiscoveredSource, scan_time: &str) -> 
                     source.display_path,
                     source.confidence.as_str(),
                     evidence,
+                    if source.whole_drive { 1 } else { 0 },
                     scan_time,
                 ],
             )?;
@@ -53,8 +54,9 @@ pub fn upsert(conn: &Connection, source: &DiscoveredSource, scan_time: &str) -> 
             conn.execute(
                 "INSERT INTO sources
                     (rule_id, rule_version, label, kind, app_ids, root_key, display_path,
-                     enabled, confidence, evidence, state, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9, 'pending', ?10, ?10)",
+                     enabled, confidence, evidence, state, whole_drive, ocr_images,
+                     created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9, 'pending', ?10, ?11, ?12, ?12)",
                 params![
                     source.rule_id,
                     source.rule_version,
@@ -65,6 +67,8 @@ pub fn upsert(conn: &Connection, source: &DiscoveredSource, scan_time: &str) -> 
                     source.display_path,
                     source.confidence.as_str(),
                     evidence,
+                    if source.whole_drive { 1 } else { 0 },
+                    if source.ocr_images { 1 } else { 0 },
                     now(),
                 ],
             )?;
@@ -95,6 +99,8 @@ fn row_to_source(row: &rusqlite::Row<'_>) -> rusqlite::Result<Source> {
         last_success_scan: row.get("last_success_scan")?,
         file_count: row.get("file_count")?,
         doc_count: row.get("doc_count")?,
+        whole_drive: row.get::<_, i64>("whole_drive")? != 0,
+        ocr_images: row.get::<_, i64>("ocr_images")? != 0,
     })
 }
 
@@ -176,6 +182,15 @@ pub fn set_state(conn: &Connection, id: i64, state: SourceState) -> Result<()> {
     conn.execute(
         "UPDATE sources SET state = ?2, updated_at = ?3 WHERE id = ?1",
         params![id, state.as_str(), now()],
+    )?;
+    Ok(())
+}
+
+/// Toggle image OCR for one source and schedule a rescan so the change applies.
+pub fn set_ocr_images(conn: &Connection, id: i64, enabled: bool) -> Result<()> {
+    conn.execute(
+        "UPDATE sources SET ocr_images = ?2, state = 'pending', updated_at = ?3 WHERE id = ?1",
+        params![id, if enabled { 1 } else { 0 }, now()],
     )?;
     Ok(())
 }

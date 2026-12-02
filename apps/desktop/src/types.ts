@@ -8,7 +8,7 @@ export type SourceState =
   | "partial"
   | "offline"
   | "disabled";
-export type SourceKind = "known_folder" | "app_rule" | "migration_candidate" | "manual";
+export type SourceKind = "known_folder" | "app_rule" | "migration_candidate" | "manual" | "volume";
 export type ScheduleMode = "daily" | "idle" | "manual";
 export type MatchKind = "file_name" | "path" | "body" | "ocr";
 export type SearchNotice =
@@ -33,6 +33,17 @@ export interface Source {
   lastSuccessScan: string | null;
   fileCount: number;
   docCount: number;
+  /** Only documents and images are indexed under this root. */
+  wholeDrive: boolean;
+  /** Images under this source are OCR'd. */
+  ocrImages: boolean;
+}
+
+export interface DataDirInfo {
+  dataDir: string;
+  dbPath: string;
+  defaultDir: string;
+  dbBytes: number;
 }
 
 export interface HitSource {

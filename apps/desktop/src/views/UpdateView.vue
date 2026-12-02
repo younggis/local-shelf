@@ -1,14 +1,17 @@
 <script setup lang="ts">
+import { open } from "@tauri-apps/plugin-dialog";
 import { computed, ref, watch } from "vue";
 
 import AppIcon from "../components/AppIcon.vue";
 import { api, errorMessage } from "../api";
 import { notify, refreshBootstrap, store } from "../store";
-import type { ScheduleMode, Settings } from "../types";
+import type { DataDirInfo, ScheduleMode, Settings } from "../types";
 
 const draft = ref<Settings | null>(null);
 const saving = ref(false);
 const busy = ref(false);
+const moving = ref(false);
+const dataDir = ref<DataDirInfo | null>(null);
 
 const runtime = computed(() => store.runtime);
 const scanning = computed(() => runtime.value?.running ?? false);
@@ -28,6 +31,38 @@ const dirty = computed(() => {
   if (!draft.value || !store.bootstrap) return false;
   return JSON.stringify(draft.value) !== JSON.stringify(store.bootstrap.settings);
 });
+
+function formatBytes(bytes: number): string {
+  if (!bytes) return "0 MB";
+  const mb = bytes / (1024 * 1024);
+  return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
+}
+
+async function loadDataDir() {
+  try {
+    dataDir.value = await api.dataDir();
+  } catch (error) {
+    notify(errorMessage(error), "error");
+  }
+}
+
+async function moveIndex() {
+  try {
+    const target = await open({ directory: true, multiple: false, title: "选择索引库新位置（空目录）" });
+    if (typeof target !== "string") return;
+    if (!window.confirm(`将索引库迁移到 ${target}？迁移完成后需要重启应用。`)) return;
+    moving.value = true;
+    const moved = await api.moveIndexDir(target);
+    await loadDataDir();
+    notify(`已迁移到 ${moved}，请重启应用后生效`, "success");
+  } catch (error) {
+    notify(errorMessage(error), "error");
+  } finally {
+    moving.value = false;
+  }
+}
+
+void loadDataDir();
 
 const idleMinutes = computed({
   get: () => Math.round((draft.value?.idleSeconds ?? 600) / 60),
@@ -280,6 +315,25 @@ function when(value: string | null | undefined): string {
           {{ saving ? "保存中…" : "保存设置" }}
         </button>
         <span v-if="dirty" class="small muted">有未保存的更改</span>
+      </div>
+    </div>
+
+    <div class="card card-pad" style="margin-top: 16px">
+      <h2 class="section-title">索引库位置</h2>
+      <p class="section-hint">
+        整盘索引会让数据库增长到数 GB。可以先迁移到空间更大的磁盘；迁移会生成一致性快照，重启应用后生效，旧目录不会自动删除。
+      </p>
+      <div v-if="dataDir" class="col" style="gap: 6px">
+        <div class="mono small">{{ dataDir.dbPath }}</div>
+        <div class="small muted">
+          当前占用 {{ formatBytes(dataDir.dbBytes) }} · 默认目录 {{ dataDir.defaultDir }}
+        </div>
+      </div>
+      <div class="row" style="margin-top: 12px">
+        <button class="btn" :disabled="moving" @click="moveIndex">
+          {{ moving ? "正在迁移…" : "迁移索引库…" }}
+        </button>
+        <span class="small muted">目标目录需为空且可写；迁移完成后请手动重启应用。</span>
       </div>
     </div>
 

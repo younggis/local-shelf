@@ -53,6 +53,19 @@ pub const SKIP_DIR_NAMES: &[&str] = &[
     ".hg",
     "__pycache__",
     "appdata",
+    // Program/system locations: help files and resources are not user documents.
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "recovery",
+    "perflogs",
+    // Package and build caches that contain thousands of irrelevant files.
+    ".cargo",
+    ".gradle",
+    ".m2",
+    ".nuget",
+    "npm-cache",
+    ".pnpm-store",
 ];
 
 pub fn is_image(ext: &str) -> bool {

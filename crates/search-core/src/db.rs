@@ -27,7 +27,13 @@ pub struct StorageCheck {
     pub path: String,
 }
 
-const MIGRATIONS: &[(&str, i64)] = &[("0001_initial", 1)];
+const MIGRATIONS: &[(&str, i64)] = &[("0001_initial", 1), ("0002_volume_sources", 2)];
+
+/// Whole-volume sources: an allowlist flag plus a per-source OCR toggle.
+const SCHEMA_V2: &str = r#"
+ALTER TABLE sources ADD COLUMN whole_drive INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sources ADD COLUMN ocr_images INTEGER NOT NULL DEFAULT 1;
+"#;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE settings (
@@ -305,6 +311,8 @@ impl Database {
             }
             if *version == 1 {
                 tx.execute_batch(SCHEMA_V1)?;
+            } else if *version == 2 {
+                tx.execute_batch(SCHEMA_V2)?;
             }
             tx.execute(
                 "INSERT INTO schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
@@ -475,6 +483,17 @@ mod tests {
                 row.get(0)
             })
             .expect("count");
-        assert_eq!(count, 1);
+        assert_eq!(count, MIGRATIONS.len() as i64);
+        // The volume-source columns must exist after migration 2.
+        let columns: Vec<String> = {
+            let conn = db.writer().expect("writer");
+            let mut stmt = conn.prepare("PRAGMA table_info(sources)").expect("pragma");
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .expect("columns");
+            rows.filter_map(|row| row.ok()).collect()
+        };
+        assert!(columns.iter().any(|name| name == "whole_drive"));
+        assert!(columns.iter().any(|name| name == "ocr_images"));
     }
 }
