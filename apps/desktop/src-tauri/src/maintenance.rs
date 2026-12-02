@@ -115,6 +115,39 @@ fn run_pipeline(
     let _ = app.emit("scan://done", &outcome);
 
     let settings = state.settings();
+
+    // Chat exports are imported right after the scan, before the (possibly long)
+    // extraction pass, so new messages become searchable without waiting for OCR.
+    if settings.chat_import_enabled && !state.cancel.is_cancelled() {
+        let configured = settings.chat_import_dir.trim();
+        let dir = if configured.is_empty() {
+            search_core::chat::default_export_dir(&state.paths.data_dir)
+        } else {
+            std::path::PathBuf::from(configured)
+        };
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            tracing::warn!(%error, path = %dir.display(), "cannot prepare chat export dir");
+        } else {
+            match search_core::chat::import_dir(&state.db, &dir, &state.cancel) {
+                Ok(report) => {
+                    tracing::info!(
+                        imported = report.files_imported,
+                        messages = report.messages,
+                        "chat import finished"
+                    );
+                    let _ = app.emit("chat://imported", &report);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "chat import failed");
+                    let _ = app.emit(
+                        "chat://error",
+                        serde_json::json!({ "message": error.message() }),
+                    );
+                }
+            }
+        }
+    }
+
     let budget = ExtractBudget {
         max_bytes: settings.max_file_bytes as u64,
         ..Default::default()

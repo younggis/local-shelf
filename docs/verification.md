@@ -171,6 +171,7 @@ cargo run -p search-core --example search_bench -- --db target/bench-db/index.db
 | UI 实测 | 放入 2 个样例文件（QQ txt + 解密 SQLite）→「立即导入」返回「导入 2 个文件、4 条消息；跳过 0，失败 0」 |
 | 搜索实测 | 搜「报价单」→ 1 条、6 ms，显示平台 qq、发送人「张三」、片段与「定位导出文件」 |
 | 单元/集成测试 | `crates/search-core/tests/chat.rs`：文本与解密库导入、会话过滤、jsonl 往返、重复导入跳过、移除来源清空索引 |
+| 自动导入 | 启用后每次「立即更新」在扫描结束、正文解析开始之前自动导入：日志 `chat import finished imported=2 messages=4`，无需再点按钮 |
 
 未包含：自动从内存取密钥解密微信 4.x / QQNT 9.9（属研究项 B，二进制为静态 SQLCipher，需按版本定位 KDF，见对话记录）。微信聊天正文目前只能通过第三方工具产出的解密副本进入本流程。
 

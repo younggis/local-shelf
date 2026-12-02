@@ -127,8 +127,8 @@ SQLite 的 `unicode61` 会把连续汉字当成一个 token，`报价单` 无法
 - **边界**：产品只读「导出目录」，不连接聊天客户端、不解密加密库、不写回任何客户端数据。首次启动弹窗征得同意（`chat_import_consented`），开关与目录保存在设置里。
 - **存储**：迁移 0003 建 `chat_sources`（平台、账号、导出文件、指纹、消息数）与 `chat_messages`（会话、发送人、时间、类型、正文、去重键），配 `chat_messages_fts`（bigram 词流）与 `chat_messages_trigram`。
 - **解析**：`.txt` 按 `YYYY-MM-DD HH:MM:SS 发送人(id)` 分块；`.jsonl` 为规范化交换格式；`.db` 打开只读副本后按表/列名启发式映射（`StrContent`/`content`/`msg`、`StrTalker`/`talker`、`CreateTime`/`time` 等），列值按 SQLite 动态类型转换，兼容整数 ID 与文本混用。
-- **增量**：文件指纹 = 大小 + 修改时间；未变化则跳过。导入在单事务内替换该来源的旧消息，先清 FTS 再重建。
-- **搜索**：复用 `text::plan_query` 的中文 bigram 方案，`bm25` 排序，支持会话过滤；结果只暴露片段与导出文件路径，点击「定位导出文件」。
+- **增量**：文件指纹 = 大小 + 修改时间；未变化则跳过。导入在单事务内替换该来源的旧消息，先清 FTS 再重建。- **搜索**：复用 `text::plan_query` 的中文 bigram 方案，`bm25` 排序，支持会话过滤；结果只暴露片段与导出文件路径，点击「定位导出文件」。
+- **自动化**：聊天导入挂在流水线里、扫描结束之后、正文解析之前执行（`chat_import_enabled` 时），新导出文件无需手动点按钮。
 - **未包含**：自动密钥提取与 SQLCipher 解密（研究项）。微信 4.x 的 `Weixin.dll` 静态链接 SQLCipher，无 CNG PBKDF2 导入，需按版本定位 KDF 后再接入本导入管道。
 
 ## 9. 进程与资源
