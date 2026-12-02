@@ -164,6 +164,7 @@ export interface Settings {
   embeddingModel: string;
   chatModel: string;
   embeddingDims: number;
+  autoScanDrives: boolean;
   maxFileBytes: number;
 }
 

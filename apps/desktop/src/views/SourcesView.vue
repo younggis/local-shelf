@@ -232,7 +232,10 @@ function shortPath(path: string, limit = 64): string {
             </td>
             <td>
               <button
-                v-if="source.kind === 'manual' || source.kind === 'volume'"
+                v-if="
+                  (source.kind === 'manual' || source.kind === 'volume') &&
+                  source.ruleId !== 'windows.volume'
+                "
                 class="btn small danger"
                 @click="remove(source)"
               >

@@ -580,7 +580,14 @@ pub struct Settings {
     /// Declared output dimension of the embedding model; must match the provider.
     #[serde(default = "default_embedding_dims")]
     pub embedding_dims: u32,
+    /// Register every fixed drive as a whole-volume source on discovery.
+    #[serde(default = "default_true")]
+    pub auto_scan_drives: bool,
     pub max_file_bytes: i64,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_embedding_dims() -> u32 {
@@ -610,6 +617,7 @@ impl Default for Settings {
             embedding_model: "bge-m3".to_string(),
             chat_model: "qwen2.5:7b".to_string(),
             embedding_dims: default_embedding_dims(),
+            auto_scan_drives: true,
             max_file_bytes: 256 * 1024 * 1024,
         }
     }
@@ -667,6 +675,7 @@ mod tests {
         assert_eq!(settings.model_provider, ModelProvider::Ollama);
         assert_eq!(settings.openai_base_url, "https://api.openai.com/v1");
         assert!(settings.openai_api_key.is_empty());
+        assert!(settings.auto_scan_drives, "whole-computer default is on");
     }
 
     #[test]

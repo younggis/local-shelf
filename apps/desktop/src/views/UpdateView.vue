@@ -319,6 +319,33 @@ function when(value: string | null | undefined): string {
     </div>
 
     <div class="card card-pad" style="margin-top: 16px">
+      <h2 class="section-title">整盘扫描</h2>
+      <p class="section-hint">
+        默认把每个固定磁盘都加成「整盘」来源：只索引文档与图片，跳过系统、程序与包缓存目录，图片默认只登记文件名。
+        关闭后不再自动登记新磁盘；已有来源仍可在「来源」页单独停用。
+      </p>
+      <label v-if="draft" class="row between">
+        <span>
+          <strong>自动扫描所有固定磁盘</strong>
+          <span class="small muted" style="display: block">
+            首次开启会遍历全部磁盘，元数据阶段约 1–3 分钟，正文解析在后台继续。
+          </span>
+        </span>
+        <button
+          class="switch"
+          :class="{ on: draft.autoScanDrives }"
+          :aria-label="draft.autoScanDrives ? '关闭自动整盘扫描' : '开启自动整盘扫描'"
+          @click="draft.autoScanDrives = !draft.autoScanDrives"
+        />
+      </label>
+      <div class="row" style="margin-top: 10px">
+        <button class="btn" :disabled="!dirty || saving" @click="save">
+          {{ saving ? "保存中…" : "保存设置" }}
+        </button>
+      </div>
+    </div>
+
+    <div class="card card-pad" style="margin-top: 16px">
       <h2 class="section-title">索引库位置</h2>
       <p class="section-hint">
         整盘索引会让数据库增长到数 GB。可以先迁移到空间更大的磁盘；迁移会生成一致性快照，重启应用后生效，旧目录不会自动删除。

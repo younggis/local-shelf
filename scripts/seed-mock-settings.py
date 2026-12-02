@@ -53,6 +53,7 @@ def default_settings() -> dict:
         "embeddingModel": "bge-m3",
         "chatModel": "qwen2.5:7b",
         "embeddingDims": 1024,
+        "autoScanDrives": True,
         "maxFileBytes": 256 * 1024 * 1024,
     }
 

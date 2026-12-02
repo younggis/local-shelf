@@ -12,7 +12,7 @@ use search_core::db::{self, Database};
 use search_core::discover::{self, load_rules};
 use search_core::ingest::{ExtractBudget, ExtractOutcome, Extractor};
 use search_core::model::{SearchRequest, SourceState};
-use search_core::platform::{CancelFlag, KnownFolderInfo, Platform, StdFsPlatform};
+use search_core::platform::{CancelFlag, KnownFolderInfo, Platform, StdFsPlatform, WalkControl};
 use search_core::{scan, search};
 
 const RULES: &str = include_str!("../../../resources/source-rules/source-rules.json");
@@ -134,6 +134,73 @@ fn setup() -> (Fixture, Database) {
 fn found_sources(db: &Database) -> Vec<search_core::model::Source> {
     let conn = db.writer().expect("writer");
     search_core::db::sources::list(&conn, false).expect("sources")
+}
+
+/// Portable platform with a fixed drive list, for discovery tests.
+struct DrivesPlatform {
+    inner: StdFsPlatform,
+    drives: Vec<String>,
+}
+
+impl Platform for DrivesPlatform {
+    fn known_folders(&self) -> Vec<KnownFolderInfo> {
+        self.inner.known_folders()
+    }
+
+    fn installed_apps(&self) -> Vec<search_core::platform::InstalledApp> {
+        self.inner.installed_apps()
+    }
+
+    fn drives(&self) -> Vec<String> {
+        self.drives.clone()
+    }
+
+    fn file_meta(&self, path: &Path) -> search_core::Result<search_core::model::FileMeta> {
+        self.inner.file_meta(path)
+    }
+
+    fn walk_root(
+        &self,
+        root: &Path,
+        cancel: &CancelFlag,
+        visitor: &mut dyn FnMut(search_core::model::FileMeta) -> search_core::Result<WalkControl>,
+    ) -> search_core::platform::WalkSummary {
+        self.inner.walk_root(root, cancel, visitor)
+    }
+
+    fn path_exists(&self, path: &Path) -> bool {
+        self.inner.path_exists(path)
+    }
+
+    fn is_readable_dir(&self, path: &Path) -> bool {
+        self.inner.is_readable_dir(path)
+    }
+
+    fn open_file(&self, path: &Path) -> search_core::Result<()> {
+        self.inner.open_file(path)
+    }
+
+    fn reveal_file(&self, path: &Path) -> search_core::Result<()> {
+        self.inner.reveal_file(path)
+    }
+}
+
+#[test]
+fn auto_drive_sources_skip_missing_drives_and_disable_ocr() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let platform = DrivesPlatform {
+        inner: StdFsPlatform::default(),
+        drives: vec![
+            dir.path().display().to_string(),
+            "Z:\\definitely-missing\\".to_string(),
+        ],
+    };
+    let sources = search_core::discover::auto_drive_sources(&platform);
+    assert_eq!(sources.len(), 1, "missing drives must be skipped");
+    assert_eq!(sources[0].rule_id, "windows.volume");
+    assert_eq!(sources[0].kind, search_core::model::SourceKind::Volume);
+    assert!(sources[0].whole_drive);
+    assert!(!sources[0].ocr_images, "images stay name-only by default");
 }
 
 fn run_scan(db: &Database, platform: &dyn Platform) -> scan::ScanOutcome {

@@ -115,6 +115,7 @@ SQLite 的 `unicode61` 会把连续汉字当成一个 token，`报价单` 无法
 
 ## 11. 整盘来源与索引库位置
 
+- **默认整机**：`discover::auto_drive_sources` 为每个可读固定盘生成 `SourceKind::Volume` 来源（`rule_id = windows.volume`），由设置 `auto_scan_drives`（默认开）控制；来源页只能停用不能移除，避免重启后被重新登记。关闭开关后不再登记新盘，已有来源保留。
 - **来源类型**：`SourceKind::Volume` + `whole_drive`/`ocr_images` 两个字段（迁移 0002）。整盘来源在遍历阶段就用 `is_indexable` 过滤，exe/dll/缓存不会产生索引行。
 - **排除目录**：在原有 `Windows`/`AppData`/`node_modules` 等之外，追加 `Program Files*`、`ProgramData`、`Recovery`、`PerfLogs`、`.cargo`、`.gradle`、`.m2`、`.nuget`、`npm-cache`、`.pnpm-store`。实测 D 盘因此少收 4,622 个 `Program Files` 下的帮助文档。
 - **覆盖关系**：扫描顺序改为「非整盘根在前、整盘根在后」，整盘根不会被嵌套根短路；同一文件若同时被整盘根与专用来源覆盖，只要有一个来源允许，就按该来源的策略解析。

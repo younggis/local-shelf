@@ -275,6 +275,30 @@ fn account_label(path: &Path) -> String {
 }
 
 /// Evaluate every rule against the current machine.
+/// One whole-volume source per readable fixed drive.
+///
+/// This is the default for a fresh install: the user asked for a whole-computer
+/// index, so every fixed drive is registered with the document/image allowlist
+/// and image OCR off. Individual drives can still be disabled from the UI, and
+/// `Settings::auto_scan_drives` turns the automatic registration off entirely.
+pub fn auto_drive_sources(platform: &dyn Platform) -> Vec<DiscoveredSource> {
+    let mut out = Vec::new();
+    for drive in platform.drives() {
+        let root = std::path::PathBuf::from(&drive);
+        if !platform.is_readable_dir(&root) {
+            continue;
+        }
+        let label = format!("整盘 {}", drive.trim_end_matches(['\\', '/']));
+        out.push(
+            DiscoveredSource::new("windows.volume", 1, label, SourceKind::Volume, root)
+                .verified()
+                .with_evidence("auto_drive_scan")
+                .volume(false),
+        );
+    }
+    out
+}
+
 pub fn discover(platform: &dyn Platform, rules: &RuleSet) -> DiscoveryOutcome {
     let known: HashMap<String, PathBuf> = platform
         .known_folders()

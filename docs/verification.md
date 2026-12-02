@@ -18,12 +18,12 @@
 
 ## 2. 自动化测试
 
-`cargo test --workspace`：**121 个测试全部通过**（0 失败、0 忽略）。
+`cargo test --workspace`：**122 个测试全部通过**（0 失败、0 忽略）。
 
 | 测试集 | 数量 | 覆盖内容 |
 | --- | --- | --- |
 | search-core 单元测试 | 45 | 中文分词/trigram/数字归一化/FTS 转义、路径键、调度补做、游标排序、规则发现、迁移与 FTS 自检、向量编解码/校验/RRF、设置兼容性 |
-| search-core 集成 `pipeline` | 12 | 发现→登记→扫描→入队→解析→搜索→打开；覆盖/移动/删除/取消/停用来源/失败遍历/扩展前缀根 |
+| search-core 集成 `pipeline` | 13 | 发现→登记→扫描→入队→解析→搜索→打开；覆盖/移动/删除/取消/停用来源/失败遍历/扩展前缀根 |
 | search-core 集成 `semantic` | 8 | 混合检索补齐关键词未命中、无向量时降级、维度不一致拒绝、引用校验、无证据回答、停用来源隔离、取消、覆盖率 |
 | extract-worker 单元测试 | 31 | 编码回退、CSV 引号、DOCX 表格、PPTX 幻灯片、XLSX 数字、分块、格式识别、CTC 解码、阅读顺序 |
 | extract-worker `pdf_native` | 5 | 真实 PDFium 载入、页面文本、扫描页标记、损坏 PDF、引擎就绪 |
@@ -159,7 +159,20 @@ cargo run -p search-core --example search_bench -- --db target/bench-db/index.db
 
 调优过程：把 `chunks→file_paths` 的二次 `IN (...)` 查询改为单条 JOIN（46 个 id 的查询原来要 40 ms，因为规划器退化成路径表扫描）；候选上限 800/1200 降为 300；对原始命中数超过 4,000 的歧义查询（如 `5G`）跳过 BM25 排序、改为流式取前 N 条（加 `ORDER BY` 反而会先排序整个命中集，实测从 970 ms 降到 17 ms）。规划书目标是 20 万片段 P95 ≤350 ms，当前 11.5 万片段 p95 29 ms，余量充足。
 
-### 整盘来源（文档 + 图片）实测
+### 整机默认扫描实测（C/D/E/F/G）
+
+默认开启「自动扫描所有固定磁盘」后，启动即登记 5 个整盘来源，手动触发一次扫描：
+
+```
+scan #5 manual completed processed=198,865 discovered=128,042 errors=4 in 181 s
+索引文件：44,943 → 172,985（+128,042）
+索引库：2.26 GB → 2.74 GB（元数据 + 名称索引，正文解析随后在后台进行）
+扩展名：png 74,423 · jpg 25,791 · md 18,385 · html 12,017 · gif 10,247 · txt 4,149 · csv 2,575 …
+```
+
+4 个错误均为权限受限目录（如 `System Volume Information`），按「部分完成」记录，不会误删文件。
+
+### 整盘来源（单盘）实测
 
 新增「整盘」来源类型：只登记白名单内的文档与图片，其余文件不建行；图片 OCR 可按来源开关，整盘默认关闭。
 
@@ -226,7 +239,7 @@ SMOKE OK
 
 - 含 OpenAI 兼容 Provider 与 119 项测试：<https://github.com/younggis/local-shelf/actions/runs/46702374473>（head `b9c7aa2`，结论 **success**）
 - 同代码基线的另一次成功运行：<https://github.com/younggis/local-shelf/actions/runs/46689399513>（head `bdb27a1`）
-- 步骤全部通过：Rust 1.100.0 安装 → pnpm/Node → Python 夹具 → 原生资源（PDFium + OCR 模型，带缓存）→ 构建 sidecar → `cargo fmt --check` → `cargo clippy -D warnings` → `cargo test --workspace`（121 项）→ `--example smoke` 端到端 → 前端 `vue-tsc` → NSIS 打包（缓存打包器 + 3 次重试）→ 记录哈希 → 上传安装包产物。
+- 步骤全部通过：Rust 1.100.0 安装 → pnpm/Node → Python 夹具 → 原生资源（PDFium + OCR 模型，带缓存）→ 构建 sidecar → `cargo fmt --check` → `cargo clippy -D warnings` → `cargo test --workspace`（122 项）→ `--example smoke` 端到端 → 前端 `vue-tsc` → NSIS 打包（缓存打包器 + 3 次重试）→ 记录哈希 → 上传安装包产物。
 
 期间修复的 CI 问题：
 

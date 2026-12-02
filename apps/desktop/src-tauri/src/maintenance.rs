@@ -35,7 +35,15 @@ pub struct PipelineSummary {
 
 /// Re-run source discovery and persist the result, keeping user choices.
 pub fn refresh_sources(state: &AppState) -> search_core::Result<Vec<Source>> {
-    let outcome = discover::discover(state.platform.as_ref(), &state.rules);
+    let mut outcome = discover::discover(state.platform.as_ref(), &state.rules);
+    // Whole-computer default: every readable fixed drive becomes a volume source
+    // (documents + images only, image OCR off). Users can disable individual
+    // drives; the switch below stops future automatic registration.
+    if state.settings().auto_scan_drives {
+        outcome
+            .sources
+            .extend(discover::auto_drive_sources(state.platform.as_ref()));
+    }
     let reports = outcome.reports.clone();
     scan::register_sources(&state.db, &outcome.sources)?;
     if let Ok(mut guard) = state.rule_reports.lock() {
