@@ -147,6 +147,27 @@ key_info_data：180 字节 BLOB，形如 0a a8 01 (protobuf field1,len=168) + 16
 
 如果 key 是机器绑定的（非 DPAPI），仍需定位解密函数本体；届时用 Ghidra 只分析 `0x18300eb00` 及其调用链即可，不必全量反编译 194 MB。
 
+## 第二轮 Frida：在 key_info.db 打开瞬间安装钩子
+
+做法：spawn 微信 → 脚本先 hook `kernelbase!CreateFileW`（此时 `Weixin.dll` 还没加载）→ 当捕获到 `key_info.db` 打开时，立刻用 `Process.getModuleByName('Weixin.dll')` 计算基址并安装 `0x18300eb00` / `0x180f9c604` 钩子，然后再放行文件打开。
+
+结果：
+
+- 钩子安装成功：`install reason=key_info.db open base=0x7fffa8020000`，两个目标地址均 `hooked`。
+- **完整捕获到消息库打开序列**（证明时序与钩子都对）：
+  `key_info.db` → `message_5.db`、`biz_message_2.db`、`message_2.db`、`biz_message_0.db`、`biz_message_3.db`、`message_4.db`、`biz_message_5.db`、`message_0.db`、`message_6.db`、`message_1.db`、`message_3.db`、`biz_message_1/4.db`，以及各自的 `.factory\vacuum`、`.factory\renew` 副本。
+- 但 `0x18300eb00` 与 `0x180f9c604` 这两个钩子**没有触发**：说明它们不是登录路径上真正读写 `key_info_data` 的函数（很可能只是同模块里的查询构造/行访问辅助，或者该表在登录时只写不读）。
+
+当前缺口：仍未定位「读取 `key_info_data` → 解密出库密钥」的函数。
+
+## 下一步（需要 Ghidra 级分析）
+
+1. 用 Ghidra 导入 `Weixin.dll`（或只加载 codec 区域），从 `LoginKeyInfoTable` / `key_info_data` 字符串的交叉引用出发，沿调用链找到解密函数（预期会调用 OpenSSL AES/HMAC 或腾讯自研 SecurityUtil）。
+2. 找到后回到 Frida：在解密函数入口 dump 输入 blob、在返回处 dump 输出（32 字节密钥或密钥结构）。
+3. 用找到的密钥尝试解密 `message_0.db` 副本；若成功，接入产品的 `chat-export` 导入管道。
+
+替代路线：确认 WeChat 是否以 raw key（`PRAGMA key = "x'…'"`）方式打开库；若是，可在内存中定位 salt 附近的 32 字节候选并逐个验证（需要自实现 SQLCipher 4 页解密或用可用的 SQLCipher 绑定；本机 `sqlcipher3-binary` 无 Windows 轮子，需要自建）。
+
 ## 与产品的关系
 
 解密成功之前，产品侧的 A 阶段（导出目录 + 消息索引 + 聊天搜索）已可用；解密器成功后只需：
