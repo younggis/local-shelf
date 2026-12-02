@@ -72,6 +72,25 @@ SQLCipher 字符串（`.rdata`）：
 4. **横向对照 QQNT**：`nt_msg.db` 的加密方案可能更简单（部分版本为固定密钥派生），值得单独分析。
 5. **外部工具对照**：用社区已有的 4.x 解密工具产出一次解密副本，仅用于验证我们自己的定位与 SQLCipher 参数（不集成其二进制）。
 
+## 运行时实验结果（2026-12-02，Frida 17.30）
+
+已完成的实验：
+
+1. `spawn` / `attach` `Weixin.exe` 均成功；`Weixin.dll` 运行时基址可读（示例 `0x7fffaa140000`），静态 VA 换算 `runtime = base + (VA - 0x180000000)` 有效。
+2. 在 `kernelbase!CreateFileW`、`ntdll!NtCreateFile`、`ntdll!NtOpenFile` 上安装 Interceptor 成功，能抓到系统缓存库（`...\Microsoft\Windows\Caches\*.db`）的打开。
+3. 但**未捕获任何微信消息库**（`D:\WeChat\xwechat_files\...\message_*.db`、`nt_msg.db`）的打开，即使从「进入微信」登录前后完整覆盖启动过程。
+4. 在 `sqlcipher_codec_ctx_set_pragma`（静态 VA `0x185a50dce`）上的钩子始终没有命中；且该钩子因 `Weixin.dll` 加载晚于脚本注入而首次安装失败（需要重试）。
+
+推断（尚未证实）：
+
+- 微信可能在自己的代码里直接发 `syscall`（绕过 ntdll/内核基座导出），因此用户态 API 钩子看不到文件访问；
+- 或者消息库由另一个进程（非 UI 主进程）打开，需要跨进程/内核级观察。
+
+结论：**仅靠用户态 API 钩子拿不到微信 4.2 的库访问与密钥**。下一步需要换手段：
+
+- 内核级/ETW 追踪（Procmon 或 ETW FileIO provider），确认是哪个进程、哪条系统调用打开 `message_*.db`；
+- 或在 Ghidra 中定位 `sqlcipher_codec_ctx_set_pass` / KDF，直接在 KDF 入口挂钩（前提是能找到函数地址，且微信没有反调试）。
+
 ## 与产品的关系
 
 解密成功之前，产品侧的 A 阶段（导出目录 + 消息索引 + 聊天搜索）已可用；解密器成功后只需：
