@@ -1,0 +1,83 @@
+# 微信 / QQ 聊天库解密研究记录（B 阶段）
+
+状态：**研究中**。目标是在用户同意的前提下，只读地取出本机微信 4.x / QQNT 消息库，导出为普通 SQLite，再走已有的「聊天记录导入」管道（`crates/search-core/src/chat.rs`）。
+
+## 已确认的事实（本机实测，2026-12-02）
+
+| 项 | 证据 |
+| --- | --- |
+| 微信版本 | 4.2.0.53，主程序 `Weixin.exe`，代码在 `C:\Program Files\Tencent\Weixin\4.2.0.53\Weixin.dll`（194.7 MB） |
+| 消息库 | `D:\WeChat\xwechat_files\<账号>\db_storage\message\message_0–5.db`、`message_fts.db`、`media_0.db`；QQNT 为 `Documents\Tencent Files\<uin>\nt_qq\nt_db\nt_msg.db` |
+| 加密 | 所有库文件头都不是 `SQLite format 3`，是 SQLCipher 密文 |
+| 进程内存可读 | 以 `PROCESS_VM_READ` 打开 `Weixin.exe` / `QQ.exe` 成功（同用户，无需管理员） |
+| 加密实现 | `Weixin.dll` 内静态链接 OpenSSL + SQLCipher：含 `cipher_page_size`、`cipher_compatibility`、`kdf_iter`、`hmac_sha512`、`OpenSSL`、`libcrypto` 等字符串 |
+| 不能挂系统 API | 导入表里只有 `bcrypt!BCryptGenRandom`，**没有** `BCryptDeriveKeyPBKDF2` / `BCryptGenerateSymmetricKey` / `BCryptDecrypt`；`bcrypt.dll` 里也没有对应函数名字符串（非 `GetProcAddress` 动态加载） |
+
+结论：无法像某些 Electron 应用那样通过 hook Windows CNG 拿到口令；必须在 `Weixin.dll` 内部定位 SQLCipher 的 KDF/解密函数。
+
+## 已定位的代码/数据地址（本机该版本）
+
+PE 布局：
+
+```
+.text    VA 0x180001000  raw 0x400      size 0x7809000
+.rdata   VA 0x18780A000  raw 0x7809400  size 0x3BB0A00
+```
+
+SQLCipher 字符串（`.rdata`）：
+
+| 字符串 | VA |
+| --- | --- |
+| `cipher_page_size` | `0x1893126D8`、`0x189B99517` |
+| `cipher_compatibility` | `0x1893125B8`、`0x189773C97` |
+| `kdf_iter` | `0x1893125DF` 等 9 处 |
+| `hmac_sha512` | —（在 `0x163153936` 附近，文件偏移） |
+| `unsupported key derivation function` | `0x1897A2EB4` |
+
+代码引用（`rizin /r <VA>`）：
+
+```
+0x1815db626  lea rdx, [0x1893126D8]   ; "cipher_page_size"
+0x185a50dce  lea rdx, [0x1893126D8]
+0x185a5116c  lea rdx, [0x1893126D8]
+```
+
+`0x185a50dce` 所在函数（rizin `af`）：`size = 5108` 字节，函数体是连续 `lea rdx, "<pragma 名>"` + `call 0x185a479c0`（字符串比较）+ `jz` 分派，覆盖 `cipher_page_size`、`cipher_default_page_size`、`cipher_use_hmac`、`cipher_hmac_algorithm`、`cipher_kdf_algorithm`、`cipher_salt` 等。**可以判定为 SQLCipher 的 `sqlcipher_codec_ctx_set_pragma`。**
+
+## 尚未解决的关键点
+
+- `sqlcipher_cipher_ctx_key_derive` / `sqlite3_key_v2` 的地址未定位。
+- `unsupported key derivation function` 字符串**没有直接代码引用**（`/r` 为空），说明它存在于错误消息表里、由数据表间接引用；需要先找到表项再回溯引用，或改用 Ghidra/IDA 的交叉引用视图。
+- `sqlcipher_codec_ctx_set_pragma` 无直接调用者（`/rc` 为空），说明它通过函数指针（codec 结构体）调用，静态直接调用链走不通。
+
+## 复现工具
+
+本机已安装（均在 `target/tools`、Python 环境，不入库）：
+
+- Rizin 0.9.1：`target/tools/rizin/rizin-win-installer-clang_cl-64/bin/rizin.exe`
+- Python `pefile`、`capstone`、`frida` 17.30（`frida-tools`）
+- Frida 已实测可 attach `Weixin.exe` 并读取模块内存：`Weixin.dll` 运行时基址 `0x7fffb3b20000`（每次启动会变），静态 VA 换算：`runtime = base + (VA - 0x180000000)`
+
+仓库内保留的研究脚本：
+
+- `scripts/research/string_va.py <字符串>`：求字符串 VA
+- `scripts/research/ptr_to_va.py <VA>`：查指针表引用
+- `scripts/research/crypto_imports.py`：列出 Windows 加密 API 导入（证明没有 CNG PBKDF2）
+
+## 建议的下一步（按性价比排序）
+
+1. **运行时抓取（需要重启一次微信）**：用 Frida spawn `Weixin.exe`，在 `sqlcipher_codec_ctx_set_pragma`（静态 VA `0x185a50dce`，运行时按模块基址换算）上下断点/Interceptor，记录微信打开 `message_*.db` 时设置的 `cipher_page_size`、`kdf_iter`、`cipher_hmac_algorithm` 等参数；同时用 `.pdata` 枚举 codec 区域函数，找 `set_pass`（负责把口令交给 KDF）。
+2. **内存候选 + 快速校验**：若最终确认是 raw key（`PRAGMA key = "x'...'"`），可直接在内存里扫 32 字节候选并用"解一页 + 验 HMAC"微秒级校验；若是口令 + PBKDF2（默认 256000 次），单候选约 100–200 ms，必须先用第 1 步缩小到密钥缓冲区所在函数。
+3. **Ghidra 导入 `Weixin.dll`**（需 JDK；本机未装）：反编译 `sqlcipher_codec_ctx_set_pragma` 的调用者（codec vtable 初始化），顺藤摸到 `set_pass` 与 KDF。
+4. **横向对照 QQNT**：`nt_msg.db` 的加密方案可能更简单（部分版本为固定密钥派生），值得单独分析。
+5. **外部工具对照**：用社区已有的 4.x 解密工具产出一次解密副本，仅用于验证我们自己的定位与 SQLCipher 参数（不集成其二进制）。
+
+## 与产品的关系
+
+解密成功之前，产品侧的 A 阶段（导出目录 + 消息索引 + 聊天搜索）已可用；解密器成功后只需：
+
+```
+读取密钥 → 复制 message_*.db → 解密到 chat-export/<platform>/<account>/<file>.db → 触发现有 import_dir()
+```
+
+不需要改搜索/索引层。所有操作只读原库；导出文件独立存放，可随时删除。
