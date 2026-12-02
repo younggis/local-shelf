@@ -168,6 +168,22 @@ key_info_data：180 字节 BLOB，形如 0a a8 01 (protobuf field1,len=168) + 16
 
 替代路线：确认 WeChat 是否以 raw key（`PRAGMA key = "x'…'"`）方式打开库；若是，可在内存中定位 salt 附近的 32 字节候选并逐个验证（需要自实现 SQLCipher 4 页解密或用可用的 SQLCipher 绑定；本机 `sqlcipher3-binary` 无 Windows 轮子，需要自建）。
 
+## 第三轮 Frida：内存访问监控（未得出结论）
+
+思路：hook `CreateFileW` 拿到 `key_info.db` 句柄 → hook `ReadFile` 在返回缓冲区里搜索 `key_info_data` 的 16 字节公共常量 → 命中后对该页启用 `MemoryAccessMonitor`，让下一次读取报出指令地址。
+
+结果：脚本注入与 `CreateFileW` 钩子正常（send ready），但两次运行都没有再观察到 `key_info.db` 的打开事件，也没有 pattern/access 事件；`sqlite3` 读库可能走内存映射或与钩子时序冲突。该路线**未得出结论**，需要更精细的注入时序或换工具。
+
+## Ghidra 路线受阻
+
+Ghidra 12.2 发行包 543 MB，本机到 GitHub 的下载速度约 1 MB/min（JDK 190 MB 同样），按此速度需要 9 小时以上，本轮放弃下载。已下载部分仅为 JDK 的前几 MB。
+
+**结论：B 阶段（自动解密微信 4.2）在当前网络与工具条件下无法继续推进。** 已确认的技术事实与地址均记录在上文，后续可在具备以下条件时继续：
+
+- 能快速获取 Ghidra/IDA 的环境（离线包或更快的网络）；
+- 或允许使用社区已有的 4.x 解密工具做一次对照导出；
+- 或接受在虚拟机中做更激进的动态分析。
+
 ## 与产品的关系
 
 解密成功之前，产品侧的 A 阶段（导出目录 + 消息索引 + 聊天搜索）已可用；解密器成功后只需：
