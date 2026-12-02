@@ -91,6 +91,62 @@ SQLCipher 字符串（`.rdata`）：
 - 内核级/ETW 追踪（Procmon 或 ETW FileIO provider），确认是哪个进程、哪条系统调用打开 `message_*.db`；
 - 或在 Ghidra 中定位 `sqlcipher_codec_ctx_set_pass` / KDF，直接在 KDF 入口挂钩（前提是能找到函数地址，且微信没有反调试）。
 
+## Procmon 内核追踪结果（2026-12-02，管理员权限）
+
+用 Process Monitor 记录一次「关闭微信 → 启动 → 进入微信」全过程的 FileIO，过滤出 1,430 条与消息库相关的记录：
+
+| 进程 | 事件数 | 说明 |
+| --- | --- | --- |
+| `Weixin.exe`（PID 32908） | 782 | **主进程自己打开** `message_*.db`、`key_info.db`、`contact.db` 等 |
+| `QQ.exe` | 392 | 打开 `nt_msg.db` / `nt_msg.db-wal` |
+| `TQClient.exe` | 225 | QQ 的辅助进程 |
+| `SearchProtocolHost.exe` | 15 | Windows 搜索在扫描这些库文件（与本项目无关） |
+| `WeChatAppEx.exe` | 1 | 渲染进程，几乎不碰库 |
+
+结论修正：**微信消息库确实由主进程通过标准 FileIO 打开**，用户态钩子是看得到的；之前 Frida 实验没抓到，是启动/登录时序问题（钩子安装与登录动作的先后），不是直接 syscall 绕过。另行验证：attach 到 `Weixin.exe` 后 hook `kernelbase!CreateFileW` 能稳定抓到插件 DLL 的加载，说明 Interceptor 在该进程有效。
+
+## 新线索：`key_info.db` 与密钥材料
+
+Procmon 显示微信启动时会读写：
+
+```
+D:\WeChat\xwechat_files\all_users\login\<wxid>\key_info.db
+D:\WeChat\xwechat_files\all_users\login\<wxid>\key_info.db-wal
+```
+
+检查结果（明文 SQLite，非加密）：
+
+```
+表：LoginKeyInfoTable
+列：user_name_md5, key_md5, key_info_md5, key_info_data
+行数：151
+key_info_data：180 字节 BLOB，形如 0a a8 01 (protobuf field1,len=168) + 168 字节负载
+```
+
+同一账号的多行数据只有少量字节不同、后半段几乎完全一致，说明是「每登录一次一条记录」的密钥材料，且带有机器/用户绑定的加密。
+
+代码引用（`rizin /r`）：
+
+```
+"LoginKeyInfoTable"  0x18300dfc7 / 0x18300eb00 / 0x18300fe82
+"key_info_data"      0x180f9c604
+"_USER_KEYINFO"      0x18923bcf0（被同一访问器引用）
+```
+
+`0x180f9c604`（396 字节）是行访问器：按列名取 `key_info_data`，再调用 `0x18232xxxx` 一组辅助函数；解密/派生逻辑在其调用方（间接调用，`/rc` 查不到直接调用者）。
+
+## 下一步（推荐）
+
+再一次「Frida spawn + 进入微信」：这次同时 hook
+
+- `0x18300eb00`（引用 `LoginKeyInfoTable` 的加载函数）；
+- `0x180f9c604`（`key_info_data` 行访问器）；
+- `kernelbase!CreateFileW`（用于确认 `key_info.db` 的读取时刻），
+
+在登录过程中 dump 参数与返回缓冲区，定位解密后的 32 字节密钥。钩子有效性已在上一轮单独验证。
+
+如果 key 是机器绑定的（非 DPAPI），仍需定位解密函数本体；届时用 Ghidra 只分析 `0x18300eb00` 及其调用链即可，不必全量反编译 194 MB。
+
 ## 与产品的关系
 
 解密成功之前，产品侧的 A 阶段（导出目录 + 消息索引 + 聊天搜索）已可用；解密器成功后只需：
