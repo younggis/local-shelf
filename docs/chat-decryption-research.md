@@ -217,6 +217,18 @@ Ghidra 12.2 发行包 543 MB，本机到 GitHub 的下载速度约 1 MB/min（JD
 2. 或等全量 Ghidra 分析结束，从 `key_info_data` 的消费者向下追到解密函数。
 3. 或直接对照社区工具产出的解密副本验证我们的实现。
 
+## 第四轮：DB 打开瞬间抓密钥（未成功）
+
+改进了注入时序：Frida spawn → `CreateFileW` 钩子 → 在 `message_*.db` / `biz_message_*.db` 打开回调里异步扫描内存。已完整捕获打开序列（message_0–6、biz_message_0–5 及 `.factory\vacuum`、`.factory\renew` 副本）。
+
+但多次扫描均未获得可用密钥：
+
+- 二进制 salt 在 `rw-` 内存命中 7–8 处，但 ±2 KB 内**没有任何 32 字节候选**能通过 SQLCipher-4 HMAC 校验（命中的是页缓存，不是 codec 上下文）。
+- ASCII salt 命中若干，±256 字节内没有 `96 位 hex` 的密钥字符串。
+- UTF-16（QString 风格）salt 扫描 0 命中。
+
+推断：微信 4.2.0.53 可能使用**口令 + PBKDF2（256000 轮）**而非 raw key，口令/派生密钥只存在于 codec 结构体中，且不以 salt 为邻接特征；这需要定位 codec 结构体（静态分析）才能读取。
+
 ## 与产品的关系
 
 解密成功之前，产品侧的 A 阶段（导出目录 + 消息索引 + 聊天搜索）已可用；解密器成功后只需：
