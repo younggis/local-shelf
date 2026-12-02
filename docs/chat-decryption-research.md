@@ -184,6 +184,39 @@ Ghidra 12.2 发行包 543 MB，本机到 GitHub 的下载速度约 1 MB/min（JD
 - 或允许使用社区已有的 4.x 解密工具做一次对照导出；
 - 或接受在虚拟机中做更激进的动态分析。
 
+## Ghidra 环境（已就绪）
+
+- JDK 25（Temurin 25.0.5.1）+ Ghidra 12.2 已下载并解压到 `target/tools`（Ghidra 12 需要 JDK 25，JDK 21 会被拒绝）。
+- 用 aria2 多连接下载解决了 GitHub 单连接约 0.07 MB/s 的问题（16 连接后 543 MB 约 7 分钟）。
+- 导入 `Weixin.dll`（`-noanalysis`）+ 自定义脚本反编译了 4 个候选函数：
+  - `0x18300dfc7`、`0x18300eb00`、`0x18300fe82`（引用 `LoginKeyInfoTable`）
+  - `0x180f9c604`（引用 `key_info_data` / `_USER_KEYINFO`）
+  结果显示它们是 **SQL 字符串构造与行访问辅助函数**，不包含 AES/HMAC/KDF 逻辑；真正的解密路径不在其中。
+- 已启动一次**全量分析**（`-analysisTimeoutPerFile 5400`，后台运行），用于获得完整调用图后再定位解密函数。
+
+## 社区资料给出的关键机制（外部资料，未经本机验证）
+
+多份开源工具文档描述了微信 4.x（WCDB）的密钥缓存方式与 SQLCipher 4 校验公式：
+
+- 进程内存中缓存的是 **raw key**，形如 `x'<64 位 hex 加密密钥><32 位 hex salt>'`；工具通过扫描该模式并用数据库 salt 匹配来定位密钥。
+- SQLCipher 4 页校验（page 1）：
+  ```
+  mac_salt = salt XOR 0x3a
+  mac_key  = PBKDF2-HMAC-SHA512(enc_key, mac_salt, 2, 32)
+  valid    = HMAC-SHA512(mac_key, page1[16:4032] + pack('<I', 1)) == page1[4032:4096]
+  ```
+  即 page=4096、HMAC 64 字节、KDF 仅 2 轮（raw key 模式）。
+
+参考：[wechat-decrypt](https://gitea.com/josephdavis/wechat-decrypt)、[wechat-4.1.12-decrypt](https://github.com/stargazer-2026/wechat-4.1.12-decrypt)、[wechat-decrypt (328336690)](https://github.com/328336690/wechat-decrypt)。
+
+本机尝试：用 message_0.db 的 salt（`702a643907af07d4658b3d24f4235575`）在 `rw-` 内存中搜索 ASCII 与 UTF-16 形式，命中不稳定（一次 9 处、登录后 0 处），说明密钥字符串可能是短生命周期的临时对象或二进制形式，尚未拿到可用密钥。
+
+## 下一步（下次继续）
+
+1. 依据上面的 raw key 格式实现**独立提取器**：Frida 侧 monitor `message_*.db` 打开，在 open 后立即高频扫描 `x'<96 hex>'` 模式（ASCII + UTF-16），命中后用 HMAC 公式校验并解密。
+2. 或等全量 Ghidra 分析结束，从 `key_info_data` 的消费者向下追到解密函数。
+3. 或直接对照社区工具产出的解密副本验证我们的实现。
+
 ## 与产品的关系
 
 解密成功之前，产品侧的 A 阶段（导出目录 + 消息索引 + 聊天搜索）已可用；解密器成功后只需：
